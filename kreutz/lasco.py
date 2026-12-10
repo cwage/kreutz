@@ -17,9 +17,12 @@ load() returns what frames.Sequence works on: counts above the bias per
 second of exposure (both vary frame to frame in level 0.5), rotated to
 solar north up about the Sun, with NaN off the sky. The rotation is
 SOHO's roll (CROTA1), which flips by 180 degrees every few months and
-wanders +-7 degrees in between; turning every frame north up keeps the
-search sector, the lane and Sungrazer report coordinates the same all
-year.
+wanders +-7 degrees in between (the spacecraft holds ecliptic north);
+turning every frame north up keeps the search sector and the lane the
+same all year and lets the sky be read off a pixel with one plate scale.
+Sungrazer's report coordinates are not these: they're measured on the
+picture as SOHO shows it, flip taken out and the rest of the roll left
+in (evaluate.lasco_rolled_to_report).
 """
 
 import re

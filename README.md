@@ -121,8 +121,11 @@ behind, so `kreutz.fetch` and `kreutz.sync` both work. Only the ~12-minute
 synoptic sequence is taken, stored as `data/c2/l05/.../C2_05_<time>_<seq>.fts`,
 and every frame is loaded bias-subtracted, per second of exposure, and
 rotated to solar north up: SOHO's roll flips by 180 degrees every few
-months. Sungrazer's C2 positions are on that north-up frame (checked on
-comets reported at roll -0.5 and -173 degrees).
+months and wanders up to 7 degrees in between. Sungrazer's LASCO
+positions are not on that frame: they're measured on the picture as SOHO
+shows it, with the flip taken out and the rest of the roll left in, and
+`evaluate.lasco_rolled_to_report` turns them into ours (everyone's but
+our own; `scripts/roll-check.py` is the evidence).
 
 What differs from CCOR, all from `instrument.py`:
 

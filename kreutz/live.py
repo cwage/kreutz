@@ -159,7 +159,8 @@ from PIL import Image
 
 from . import DATA, orbit, page
 from .instrument import CURRENT as INSTRUMENT, INSTRUMENTS
-from .evaluate import (CFAR_K, FRAME, LINK_DV, LINK_PX, link_miss, matches, measures_rolled, moves, other_kreutz,
+from .evaluate import (CFAR_K, FRAME, LINK_DV, LINK_PX, lasco_rolled_to_report, link_miss, matches, measures_rolled, moves,
+                       other_kreutz,
                        report_points)
 from .lane import _sky_to_report, build_field, flow_at, in_lane, lane_px, off_flow
 from .reports import _fetch, parse, report_url
@@ -512,10 +513,9 @@ def who(known):
 # OTHER_R_SLOP solar radii plus OTHER_R_RATE per hour between its newest
 # point and our track's time (a Kreutz comet falls in at 0.5-0.9 Rsun/h
 # between 30 and 10 Rsun: the comets of 2026-11-08/09 made 0.8-0.9 inside
-# 20), and position angle within OTHER_PA_SLOP (the lane is one angle; a
-# rolled-frame reporter's raw points are ~6 deg off; the parallax between
-# GEO and L1 is small; a rolled-frame LASCO reporter's raw points are
-# compared as given, inside that slop). The CCOR-1 comet of 2026-11-11 18:30 at 19 Rsun,
+# 20), and position angle within OTHER_PA_SLOP (the lane is one angle;
+# the parallax between GEO and L1 is small; a LASCO reporter's points
+# are turned north up first, sky_agrees). The CCOR-1 comet of 2026-11-11 18:30 at 19 Rsun,
 # PA -79, was paged as "likely known" and the CCOR-2 sighting of it filed as
 # Ruan's, after his C3 report of a comet at 29 Rsun, PA -65, six hours
 # earlier.
@@ -552,30 +552,10 @@ def sky_place(telescope, x, y, t):
 
 
 def _lasco_turned(telescope, t, x, y):
-    """A rolled-frame reporter's LASCO point (x, y) at t turned solar north
-    up, from the nearest frame of that camera on disk (evaluate's own
-    conversion reads this instrument's frames only); as given without one."""
-    import glob
-    from astropy.io import fits
-    best = None
-    for day in (t - timedelta(days=1), t, t + timedelta(days=1)):
-        for p in glob.glob(str(DATA / telescope.lower() / "l05" / f"{day:%Y/%m/%d}" / "*.fts")):
-            m = re.search(r"_(\d{8}T\d{6})_", p)
-            if not m:
-                continue
-            dt = abs((datetime.strptime(m[1], "%Y%m%dT%H%M%S") - t).total_seconds())
-            if dt <= 6 * 3600 and (best is None or dt < best[0]):
-                best = (dt, p)
-    if best is None:
-        return x, y
-    try:
-        h = fits.getheader(best[1], 0)
-    except Exception:
-        return x, y
-    crota, sx, sy = h["CROTA1"], h["CRPIX1"] - 1, h["NAXIS2"] - 1 - (h["CRPIX2"] - 1)
-    th = np.radians(-crota)
-    dx, dy = x - sx, y - sy
-    return float(sx + dx * np.cos(th) - dy * np.sin(th)), float(sy + dx * np.sin(th) + dy * np.cos(th))
+    """Another reporter's LASCO point (x, y) at t, measured on the picture
+    as SOHO shows it, turned solar north up (evaluate.lasco_rolled_to_report)."""
+    inst = next(i for i in INSTRUMENTS.values() if i.telescope == telescope)
+    return lasco_rolled_to_report(t, x, y, inst)
 
 
 def sky_agrees(o, track, r_slop=None, pa_slop=None):
@@ -583,8 +563,8 @@ def sky_agrees(o, track, r_slop=None, pa_slop=None):
     by sky position? True, False, or None when either place can't be had.
     The report's newest point is compared with our point nearest it in
     time (a followed object's track runs a day: its last point is far from
-    a report of its first hours); a rolled-frame LASCO reporter's point is
-    turned north up first."""
+    a report of its first hours); a LASCO reporter's point, measured on
+    the picture as SOHO shows it, is turned north up first."""
     if not o.get("last_xy") or not o.get("last_utc"):
         return None
     t_o = datetime.fromisoformat(o["last_utc"])

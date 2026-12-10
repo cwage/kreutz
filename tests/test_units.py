@@ -13,6 +13,7 @@ import pytest
 from kreutz import evaluate, lane, live, report, reports, search, vet
 from kreutz.frames import flatten, sun_pixel
 from kreutz.frames import Sequence
+from kreutz.instrument import INSTRUMENTS
 
 F = timedelta(minutes=15)
 
@@ -1372,15 +1373,44 @@ def test_notify_holds_a_track_on_a_line_but_confirms_it_in_full(monkeypatch):
     assert live.line_score(None, 7, track[0]) is None  # can't measure: the page isn't held
 
 
-def test_a_point_on_the_rolled_lasco_frame_turns_to_ours(monkeypatch):
-    # Fields' C2 comet of 2026-10-24 at 04:36: (873, 939) on the frame as it
-    # came, rolled by CROTA1 -4.77; our north-up track had it at (837, 966)
-    monkeypatch.setattr(evaluate, "_roll_at", lambda t: (-4.77293, 510.2, 516.5))
-    x, y = evaluate.lasco_rolled_to_report(datetime(2026, 10, 24, 4, 36), 873.0, 939.0)
+def test_a_point_on_the_rolled_lasco_frame_turns_to_ours():
+    # Fields' C2 comet of 2026-10-24 at 04:36: (873, 939) on the picture as
+    # SOHO showed it, rolled -4.6 deg; our north-up track had it at (837, 966)
+    t = datetime(2026, 10, 24, 4, 36)
+    assert evaluate.lasco_roll(t, "C2") == pytest.approx(-4.63, abs=0.05)  # the frames' CROTA1: -4.57 on 10-23 12:00, -4.66 on 10-24 12:00
+    c2 = INSTRUMENTS["c2"]
+    x, y = evaluate.lasco_rolled_to_report(t, 873.0, 939.0, c2)
     assert np.hypot(x - 837.0, y - 966.0) < 3.0
     assert np.hypot(x - 510.2, y - 516.5) == pytest.approx(np.hypot(873.0 - 510.2, 939.0 - 516.5))
-    monkeypatch.setattr(evaluate, "_roll_at", lambda t: None)  # no frame near the report time
-    assert evaluate.lasco_rolled_to_report(datetime(2026, 10, 24, 4, 36), 873.0, 939.0) is None
+    assert evaluate.report_to_lasco_rolled(t, x, y, c2) == pytest.approx((873.0, 939.0))
+
+
+def test_the_roll_is_the_suns_axis_from_ecliptic_north_through_a_flip(monkeypatch, tmp_path):
+    monkeypatch.setattr(type(INSTRUMENTS["c2"]), "frames_dir", property(lambda self: tmp_path))  # no frames: SOHO_FLIPS says which way up
+    monkeypatch.setattr(evaluate, "_FLIP", {})
+    # CROTA1 in the frames' headers: C2 -6.403 on 2026-11-20, 173.378 on
+    # 11-27 after SOHO's flip, 173.253 on 12-10; C3 -7.133, 172.648, 172.523
+    for day, c2, c3 in ((20, -6.403, -7.133), (27, 173.378 - 180, 172.648 - 180)):
+        t = datetime(2026, 11, day, 12)
+        assert evaluate.lasco_roll(t, "C2") == pytest.approx(c2, abs=0.03)
+        assert evaluate.lasco_roll(t, "C3") == pytest.approx(c3, abs=0.03)
+    assert evaluate.lasco_roll(datetime(2026, 12, 10, 12), "C2") == pytest.approx(173.253 - 180, abs=0.03)
+    assert evaluate.lasco_roll(datetime(2026, 6, 10, 12), "C2") > 6  # and the other way half a year on
+    # SOHO upside down from 2026-11-23: the picture shown is the frame turned
+    # half round about its middle, and the Sun isn't at the middle
+    c2, c3 = INSTRUMENTS["c2"], INSTRUMENTS["c3"]
+    assert not evaluate.soho_flipped(datetime(2026, 11, 20, 12), c2) and evaluate.soho_flipped(datetime(2026, 11, 27, 12), c2)
+    assert evaluate.soho_flipped(datetime(2024, 1, 15), c2) and not evaluate.soho_flipped(datetime(2024, 4, 15), c2)
+    assert evaluate._flip_shift(datetime(2026, 12, 10), c2) == pytest.approx((-2.6, 10.0))
+    assert evaluate._flip_shift(datetime(2026, 12, 10), c3) == pytest.approx((13.4, -42.0))
+    assert evaluate._flip_shift(datetime(2026, 11, 20), c3) == (0.0, 0.0)
+    # Yang's C2 point of 2026-12-10 13:36, (170, 931): our track had the comet
+    # at (118, 907) at 13:26 and (123, 889) at 13:48; a turn by all of CROTA1
+    # about the Sun put the point across it, the roll alone 11 px up the track
+    t = datetime(2026, 12, 10, 13, 36)
+    x, y = evaluate.lasco_rolled_to_report(t, 170.0, 931.0, c2)
+    assert np.hypot(x - 120.3, y - 898.8) < 2.0
+    assert evaluate.report_to_lasco_rolled(t, x, y, c2) == pytest.approx((170.0, 931.0))
 
 
 def _rep(rid, kind, posted, reporter="Eryk Banach", telescope="CCOR2"):
@@ -2159,10 +2189,10 @@ def test_falling_in_and_rolled_since():
             live.INSTRUMENT = saved
     finally:
         live.sky_place = orig
-    assert evaluate.measures_rolled({"reporter": "Jiangao Ruan", "posted_utc": "2026-11-11T15:09:35Z"})
-    assert not evaluate.measures_rolled({"reporter": "Jiangao Ruan", "posted_utc": "2025-06-01T00:00:00Z"})
-    assert evaluate.measures_rolled({"reporter": "Chuck Fields", "posted_utc": "2024-01-01T00:00:00Z"})
-    assert not evaluate.measures_rolled({"reporter": "Zesheng Yang", "posted_utc": "2026-11-11T00:00:00Z"})
+    # everyone measures on the picture as SOHO shows it; our own lines are north up
+    assert evaluate.measures_rolled({"reporter": "Jiangao Ruan", "posted_utc": "2025-06-01T00:00:00Z"})
+    assert evaluate.measures_rolled({"reporter": "Zesheng Yang", "posted_utc": "2026-11-11T00:00:00Z"})
+    assert not evaluate.measures_rolled({"reporter": "Chris Wage", "posted_utc": "2026-11-22T22:31:00Z"})
 
 
 def test_a_real_stack_lifts_the_orbit_hold_at_the_alert():
