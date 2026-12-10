@@ -98,6 +98,10 @@ def compose(d, name):
         hint += (f"; {d['lane_px']} px off the Kreutz lane" if d.get("page_gate") == "lane" or "heading_deg" not in d
                  else f"; {d['flow_deg']} deg off the Kreutz lane's flow" if d.get("page_gate") == "flow"
                  else f"; {d['heading_deg']} deg off sunward")
+    if confirmed and d.get("found_by") == "off-lane":
+        return (f"{who}: CONFIRMED off the Kreutz lane",
+                [f"Held {d['frames']} frames, {d['note']}; another group's comet, or none's. "
+                 "Check the reports before measuring:", cmd], "default", "comet")
     if confirmed and far and d.get("found_by") != "orbit" and not d.get("on_line"):
         return (f"{who}: confirmed, unlikely Kreutz",
                 [f"Held {d['frames']} frames, {d['note']}; {hint}. Wasn't paged as a candidate.",
@@ -174,6 +178,8 @@ def held_because(d):
     if d.get("page") == "watching":
         z = (d.get("stack") or {}).get("z")
         return f"watching (stack z {z}), no action" if z is not None else "watching (no stack yet), no action"
+    if d.get("found_by") == "off-lane":
+        return "off the Kreutz lane, not paged until it's confirmed"
     if d.get("found_by") == "orbit":
         return "found by the orbit search only"
     if d.get("on_line"):

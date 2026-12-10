@@ -1,0 +1,74 @@
+"""--off-lane: the search over the rest of the annulus, and what the watcher does with its tracks."""
+import types
+from datetime import datetime
+
+import numpy as np
+
+from kreutz import live, notify, orbit, search
+
+
+def test_off_lane_region_is_the_rest_of_the_annulus(monkeypatch):
+    H, W = 1920, 2048
+    monkeypatch.setattr(search, "ANGLE_CENTER", -60.0)
+    monkeypatch.setattr(search, "ANGLE_MAX", 30.0)
+    seq = types.SimpleNamespace(shape=(H, W), sun_rc=lambda: (960.0, 1005.0), rc_to_report=lambda r, c: (c, H - 1 - r),
+                                times=[datetime(2026, 12, 9)])
+
+    def full(off_lane):
+        box, m = search._roi(seq, off_lane)
+        out = np.zeros((H, W), bool)
+        out[box] = m
+        return out
+    lane, rest = full(False), full(True)
+    assert lane.any() and rest.any() and not (lane & rest).any()
+    assert rest.sum() > 4 * lane.sum()  # 300 of the 360 degrees
+    rr, cc = np.nonzero(lane | rest)
+    r = np.hypot(rr - 960.0, cc - 1005.0)
+    assert r.min() >= search.R_MIN - 1 and r.max() <= search.R_MAX + 1
+    # straight left of the Sun is off the lane, lower right is on it
+    assert rest[960, 1005 - 600] and not lane[960, 1005 - 600]
+    assert lane[960 - 520, 1005 + 300] and not rest[960 - 520, 1005 + 300]  # rows count up: below the Sun in the image
+
+
+def test_planets_are_where_the_ephemeris_puts_them():
+    p = orbit.planets(datetime(2026, 8, 2, 7, 30), "earth")
+    assert set(p) == set(orbit.PLANETS)
+    # Jupiter, 2.8 deg from the Sun in CCOR-1's field that morning (what the whole-annulus search kept finding)
+    assert abs(np.hypot(*p["jupiter"]) - 2.8) < 0.2
+    assert all(np.isfinite(v).all() for v in p.values())
+
+
+def test_a_track_beside_a_planet_is_the_planet(monkeypatch):
+    # 100 px to the degree, the Sun at (1000, 950)
+    monkeypatch.setattr(live, "_sky_to_report", lambda t: (lambda tx, ty: (1000 + 100 * tx, 950 - 100 * ty)))
+    monkeypatch.setattr(orbit, "planets", lambda t, where="earth": {"jupiter": (2.0, 1.0), "venus": (30.0, 0.0)})
+    t = datetime(2026, 8, 2, 7, 30)
+    assert live.near_planet(1200 + 20, 850 - 15, t) == "jupiter"
+    assert live.near_planet(1200 + live.PLANET_PX + 5, 850, t) is None
+    monkeypatch.setattr(live, "_sky_to_report", lambda t: None)  # no frame to place it by
+    assert live.near_planet(1200, 850, t) is None
+
+
+def test_off_lane_track_pages_only_once_confirmed():
+    track = [{"time": "2026-12-09T01:45:25", "x": 371.0, "y": 729.0, "vx": 3.5, "vy": 3.0}]
+    alert = {"track": track, "other_instruments": [], "known": None, "paged": False, "found_by": "off-lane",
+             "lane_px": 900, "heading_deg": 20, "page": None}
+    assert notify.compose(alert, "a.json") is None
+    assert notify.held_because(alert) == "off the Kreutz lane, not paged until it's confirmed"
+    conf = dict(alert, kind="confirmed", frames=6, note="straight-line residual 0.4 px over 6 frames")
+    title, lines, prio, _ = notify.compose(conf, "a.confirmed.json")
+    assert title.endswith("CONFIRMED off the Kreutz lane") and prio == "default" and "Held 6 frames" in lines[0]
+    assert notify.compose(dict(conf, known={"reporter": "X"}), "a.confirmed.json") is None  # somebody's already
+
+
+def test_follow_up_holds_an_off_lane_track_to_no_lane():
+    from kreutz import lane
+    samples = [[1950 - 9 * k, 1250 - 2.5 * k, -9.0, -2.5] for k in range(60)]  # a lane running in from the right
+    field = lane.build_field((1920, 2048), samples)
+    assert live.lane_for({"found_by": "off-lane"}, field) is None
+    assert live.lane_for({"found_by": None}, field) is field and live.lane_for({"found_by": "orbit"}, field) is field
+    # the comet of 2026-12-09: moving down and right, across the lane's flow
+    t0 = datetime(2026, 12, 9, 1, 45)
+    pts = [(t0 + k * live.FRAME, 1600 + 4.0 * k, 1150 + 3.0 * k, 5.0) for k in range(6)]
+    assert "off the lane flow" in live.unlikely(pts, field, 1920)
+    assert live.unlikely(pts, live.lane_for({"found_by": "off-lane"}, field), 1920) is None

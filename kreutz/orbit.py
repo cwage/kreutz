@@ -95,6 +95,26 @@ def helioprojective(e: Elements, times, where="earth"):
     return tx, ty
 
 
+PLANETS = ("mercury", "venus", "mars", "jupiter", "saturn")
+
+
+def planets(t, where="earth"):
+    """{name: (Tx, Ty)} in degrees, as helioprojective(), of the bright
+    planets at datetime t."""
+    o = observer([t], where)[0]
+    sun = get_body_barycentric("sun", Time(t)).xyz.to("au").value
+    u = -o / np.linalg.norm(o)
+    n = SOLAR_POLE - (u @ SOLAR_POLE) * u
+    n /= np.linalg.norm(n)
+    w = np.cross(u, n)
+    out = {}
+    for name in PLANETS:
+        v = get_body_barycentric(name, Time(t)).xyz.to("au").value - sun - o
+        v /= np.linalg.norm(v)
+        out[name] = (float(np.degrees(np.arctan2(v @ w, v @ u))), float(np.degrees(np.arcsin(np.clip(v @ n, -1, 1)))))
+    return out
+
+
 T_RANGE_H = 240.0  # hours either side of the start's perihelion time a fit may move it
 Q_MIN = 1e-4  # AU, the least perihelion distance a fit may take
 

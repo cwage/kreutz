@@ -84,6 +84,12 @@
     <div class="following small" id="watching"></div>
   </div>
 
+  <div id="off-section">
+    <h2>Off the Kreutz lane</h2>
+    <div class="meta">Found by the search of the rest of the field, moving any way: a comet of another group (Meyer, Marsden, Kracht) or of none, or noise. Not paged until the follow-up confirms it, and then it moves up.</div>
+    <div class="following small" id="offlane"></div>
+  </div>
+
   <details id="held">
     <summary id="held-summary"></summary>
     <div class="meta">Followed, but held by a gate (wrong heading, off the lane, no Kreutz orbit, a line through it): never paged unless the follow-up confirms it, and then it moves up. Over 2026-10-24..12-05, 148 of 159 of these came to nothing.</div>
@@ -95,7 +101,7 @@
 
   <details id="noise">
     <summary id="noise-summary"></summary>
-    <div class="meta">The watchers' last decisions that weren't comets: chains vetoed as stars, lines or off the lane, and candidates that faded or were rejected.</div>
+    <div class="meta">The watchers' last decisions that weren't comets: chains vetoed as stars, planets, lines or off the lane, and candidates that faded or were rejected.</div>
     <div class="small" id="noise-rows"></div>
   </details>
 
@@ -199,16 +205,19 @@ const opener = name => `role="button" tabindex="0" onclick="openBox('${esc(name)
 //             report by where it is: what the page is for
 //   watching  passed the page gates, stack still weak: pages if it holds
 //   held      a page gate held it: never pages unless it's confirmed
+//   off       found off the Kreutz lane (live.py --off-lane): the same, but
+//             it's where the other groups' comets are, so it isn't folded away
 // Before this the page gave all three the same orange UNREPORTED card, and
 // over 2026-10-24..12-05 the held ones were 93% noise.
 const tier = f => f.stage === 'confirmed' || f.report_paged || matched(f.report) ? 'comet'
-  : f.paged === false ? 'held' : 'watching';
+  : f.found_by === 'off-lane' ? 'off' : f.paged === false ? 'held' : 'watching';
 // a comet in view that nobody has reported from anywhere: the one thing to act on
 const toReport = f => tier(f) === 'comet' && !matched(f.report);
 
 const stackLine = f => f.stack && f.stack.z != null
   ? `· stack z ${f.stack.z} over ${f.stack.n} frames${f.stack.z >= (f._inst.real_z || 8) ? ', reads real' : ` (reads real at ${f._inst.real_z || 8})`}` : '';
-const whyHeld = f => f.found_by === 'orbit' && f.paged === false ? 'orbit search only'
+const whyHeld = f => f.found_by === 'off-lane' ? 'off the Kreutz lane'
+  : f.found_by === 'orbit' && f.paged === false ? 'orbit search only'
   : f.on_line ? `a line runs through it (${f.line_score})`
   : f.off_orbit ? `fits no Kreutz orbit (${f.orbit_rms}")`
   : f.paged === false && f.page_gate === 'lane' ? `${f.lane_px} px off the lane`
@@ -235,7 +244,7 @@ function card(f) {
     <div>${instBadge(f)}${stage}${reportBadge(f.report, f._inst)}${reportedHere(f.report) ? leadBadge(f.report, f.first_found_utc || f.decided_utc, f.first_confirmed_utc || f.confirmed_utc) : ''}
       <div class="meta">${where(f)} ${stackLine(f)}
         ${f.others ? `· ${f.others} Kreutz report(s) from other instruments` : ''}
-        ${held ? `· ${held}, held at the alert` : ''}</div>
+        ${held ? (f.found_by === 'off-lane' ? `· found ${held}` : `· ${held}, held at the alert`) : ''}</div>
       <code class="cmd">${esc(f._inst.measure_prefix)}${esc(f.alert)}</code>
     </div></div>`;
 }
@@ -245,13 +254,13 @@ function lesser(f) {
   const held = tier(f) === 'held';
   return `<div class="row">
     ${followPic(f)}
-    <div>${instBadge(f)}<span class="badge plain">${held ? `held: ${esc(whyHeld(f))}` : 'watching'}</span><span class="badge plain">${f.points} frame${f.points === 1 ? '' : 's'} measured</span>${maybeBadge(f.report)}
+    <div>${instBadge(f)}<span class="badge plain">${held ? `held: ${esc(whyHeld(f))}` : tier(f) === 'off' ? 'off the Kreutz lane' : 'watching'}</span><span class="badge plain">${f.points} frame${f.points === 1 ? '' : 's'} measured</span>${maybeBadge(f.report)}
       <div class="meta">${where(f)} ${stackLine(f)}</div>
     </div></div>`;
 }
 
 const LABEL = {alert: 'candidate', confirmed: 'confirmed', reported: 'already reported', report: 'paged REPORT',
-               star: 'a star', stationary: 'not moving', 'off-lane': 'off the lane',
+               star: 'a star', planet: 'a planet', stationary: 'not moving', 'off-lane': 'off the lane',
                ghost: 'yesterday\'s ghost', line: 'a line, not a point',
                rejected: 'rejected', faded: 'faded', ended: 'ended'};
 // an ended object either left the field or was lost by the follow-up in
@@ -335,7 +344,8 @@ function cometCard(g) {
   const k = g.map(c => c.report).find(matched) || null;
   const found = g.map(c => c.first_found_utc || c.found_utc).filter(Boolean).sort()[0];
   const conf = g.map(c => c.first_confirmed_utc || c.confirmed_utc).filter(Boolean).sort()[0];
-  const group = k && k.group && k.group !== 'Kreutz' ? `<span class="badge plain">${esc(k.group)} group</span>` : '';
+  const group = k && k.group && k.group !== 'Kreutz' ? `<span class="badge plain">${esc(k.group)} group</span>`
+    : g.some(c => c.found_by === 'off-lane') ? '<span class="badge plain">off the Kreutz lane</span>' : '';
   const state = g.some(confirmedOne) ? '<span class="badge confirmed">confirmed</span>'
     : '<span class="badge plain">sighted, not confirmed</span>';
   const sightings = g.map(c => `<div><a href="#${esc(c._key)}" onclick="openBox('${esc(c._key)}'); return false">${esc(c._inst.label)}</a>
@@ -511,6 +521,7 @@ function render() {
   const inview = following.filter(f => tier(f) === 'comet');
   const watching = following.filter(f => tier(f) === 'watching');
   const held = following.filter(f => tier(f) === 'held');
+  const off = following.filter(f => tier(f) === 'off');
   const act = inview.filter(toReport);
   const down = got.filter(g => (!g.s || isStale(g.s)) && (!only || g.inst.key === only));
   const n = (k, one, many) => `${k} ${k === 1 ? one : many || one + 's'}`;
@@ -519,11 +530,13 @@ function render() {
       ? `<b class="act">${n(act.length, 'comet')} in view with no report matched.</b> Look, measure, report.`
       : inview.length ? `<b>Nothing to report.</b> ${n(inview.length, 'comet')} in view, already reported.`
       : '<b>Nothing to report.</b> No comet in view.')
-    + ` <span class="meta">${watching.length ? `${watching.length} being watched · ` : ''}${held.length ? `${held.length} held · ` : ''}as of ${latest ? ago(latest) : '?'}</span>`
+    + ` <span class="meta">${watching.length ? `${watching.length} being watched · ` : ''}${off.length ? `${off.length} off the lane · ` : ''}${held.length ? `${held.length} held · ` : ''}as of ${latest ? ago(latest) : '?'}</span>`
     + (down.length ? ` <b class="act">${down.map(g => esc(g.inst.label)).join(', ')}: ${down.some(g => g.s) ? 'watcher stale' : 'no watcher'}</b>` : '');
   $('inview').innerHTML = inview.length ? inview.map(card).join('') : '<div class="empty">none</div>';
   $('watching-section').hidden = !watching.length;
   $('watching').innerHTML = watching.map(lesser).join('');
+  $('off-section').hidden = !off.length;
+  $('offlane').innerHTML = off.map(lesser).join('');
   $('held').hidden = !held.length;
   $('held-summary').innerHTML = `<b>${n(held.length, 'held candidate')}</b>: not paged, almost always noise`;
   $('held-rows').innerHTML = held.map(lesser).join('');
