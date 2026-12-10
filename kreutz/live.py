@@ -121,6 +121,14 @@ beside 8 frames at 6.0 caught 46 of 51 reported Kreutz comets where 8
 frames alone caught 44, 14 of them earlier (by 1.8 h to 15 min, median
 0.8 h), for 3 more pages in 67 days, each a 10-sigma track moving as
 the lane does; at 4:6.0 it adds 25 pages.
+--off-lane N:T searches the rest of the annulus too, outside the Kreutz
+sector and moving any way (search(off_lane=True)), over N-frame windows
+at threshold T: the comets of the other groups, and of none, come from
+anywhere and may be leaving. Its candidates ("found_by": "off-lane") are
+thinned by the CFAR rule on their own and linked with the rest; a track
+made of them alone alerts at OFF_LANE_LINK windows, isn't held to the
+lane's flow, is dropped beside a planet or when slow (see OFF_LANE_LINK),
+and isn't paged until the follow-up confirms it.
 --render makes a confirmed object's cutouts and pictures (render.py,
 style.py) in the background under data/render/<alert name>/, and again
 again while the object is still in view (render_every: every
@@ -149,11 +157,11 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 from PIL import Image
 
-from . import DATA, page
+from . import DATA, orbit, page
 from .instrument import CURRENT as INSTRUMENT, INSTRUMENTS
 from .evaluate import (CFAR_K, FRAME, LINK_DV, LINK_PX, link_miss, matches, measures_rolled, moves, other_kreutz,
                        report_points)
-from .lane import build_field, flow_at, in_lane, lane_px, off_flow
+from .lane import _sky_to_report, build_field, flow_at, in_lane, lane_px, off_flow
 from .reports import _fetch, parse, report_url
 from .frames import BG_FRAMES, BG_SKIP, CADENCE, L1B, SIG_CACHE, STAR_FRAMES, Sequence, frame_paths
 from .report import MIN_POINTS, RESIDUAL_PER_FRAME, block, fit, inliers, measure
@@ -173,6 +181,18 @@ POLL_S = 120
 # and leans on persist.py instead.
 LIVE_SPEED_MIN = 2.0
 SHORT_SEP_PX = 12  # a --short candidate this near one of the first pass's is the same object
+# --off-lane: a track made of its candidates alone alerts at OFF_LANE_LINK
+# windows, not --link, and not at all within PLANET_PX of a planet or
+# moving slower than OFF_LANE_SPEED measured in the frames. Over four CCOR-1
+# days searched whole (scripts/annulus-run.py, annulus-tracks.py; 8 frames
+# at 7.0) the comets off the lane held 19 to 28 windows at 14 (the Meyer
+# comets of 2026-08-03 and 09-04, the comet of 12-09), Jupiter made 21 of
+# the other 30 tracks, at 10 to 12 within 20 px of where the ephemeris puts
+# it, moving 1.4 px/frame where the search gave it 2.5, and of the rest,
+# short ones in the frame's corners, one lasted past four windows.
+OFF_LANE_LINK = 5
+OFF_LANE_SPEED = 2.5
+PLANET_PX = 40
 LIVE = DATA / f"live{INSTRUMENT.tag}"
 PRUNE_EVERY = timedelta(hours=1)
 
@@ -768,6 +788,22 @@ def sunward(c, sun_xy):
     return float(abs((heading - to_sun + 180) % 360 - 180)), float(np.hypot(c["vx"], c["vy"]))
 
 
+def near_planet(x, y, t):
+    """The planet within PLANET_PX of report position (x, y) at t, or None
+    (or where there's no frame to place it by)."""
+    try:
+        to_report = _sky_to_report(t)
+        if to_report is None:
+            return None
+        for name, (tx, ty) in orbit.planets(t, "earth" if INSTRUMENT.key == "ccor1" else "l1").items():
+            px, py = to_report(np.array([tx]), np.array([ty]))
+            if np.hypot(float(px[0]) - x, float(py[0]) - y) <= PLANET_PX:
+                return name
+    except Exception as e:  # a check that can't run mustn't stop the watcher
+        print(f"planet check: {e}", file=sys.stderr)
+    return None
+
+
 def orbit_long(s):
     """--orbit-long's and --short's N:T, as (frames, threshold)."""
     n, _, thr = s.partition(":")
@@ -1112,6 +1148,14 @@ def followed(c, t, pending):
     return False
 
 
+def lane_for(f, field):
+    """The lane field a followed object's motion is held to: none for one
+    found off the lane (--off-lane), which has no flow to run with. The
+    comet of 2026-12-09 on CCOR-1, alerted off the lane at 01:45, was
+    rejected five frames on as 100 deg off the lane's flow."""
+    return None if f.get("found_by") == "off-lane" else field
+
+
 def unlikely(points, field=None, H=FRAME_ROWS):
     """Why measured frames aren't a comet, or None: they don't lie on a
     line (report.RESIDUAL_PER_FRAME), the fitted motion is stationary, or
@@ -1235,7 +1279,7 @@ def follow_up(seq, last, pending, notify, render=False, chains=(), field=None):
         # left the confirmation waits for the next frame
         use, _ = inliers(f["points"])
         if not f.get("confirmed") and len(use) >= MIN_POINTS:
-            why = unlikely(use, field, seq.shape[0] if field is not None else FRAME_ROWS)
+            why = unlikely(use, lane_for(f, field), seq.shape[0] if field is not None else FRAME_ROWS)
             if why:
                 # A crooked line of faint points is the one rejection that can be
                 # wrong (the comet of 2026-11-09 01:45, 2-3 sigma a frame, 3.1 px
@@ -1617,6 +1661,9 @@ def main():
                     help="also run the orbit search over N-frame windows at threshold T (e.g. 16:7.0)")
     ap.add_argument("--short", type=orbit_long, metavar="N:T",
                     help="also run the full search over N-frame windows at threshold T (e.g. 4:7.0)")
+    ap.add_argument("--off-lane", type=orbit_long, metavar="N:T",
+                    help="also search the rest of the annulus, in any direction, over N-frame windows "
+                         "at threshold T (e.g. 8:7.0)")
     ap.add_argument("--orbit-pages", action="store_true",
                     help="page tracks found only by the orbit search at the candidate stage too")
     ap.add_argument("--render", action="store_true",
@@ -1743,6 +1790,14 @@ def main():
                 extra = cfar(extra, args.short[1], t, f"n{args.short[0]} ")
                 cands += [c for c in extra
                           if all(np.hypot(c["x"] - o["x"], c["y"] - o["y"]) > SHORT_SEP_PX for o in cands)]
+            if args.off_lane:
+                try:
+                    extra = [dict(asdict(c), found_by="off-lane")
+                             for c in search(seq, last, *args.off_lane, off_lane=True)
+                             if consistent(c.per_frame) and np.hypot(c.vx, c.vy) >= LIVE_SPEED_MIN]
+                except (ValueError, OSError):  # a gap or an unreadable frame within its window
+                    extra = []
+                cands += cfar(extra, args.off_lane[1], t, "off-lane ")  # its own disturbed windows, not the lane's
             passes = [(args.n, args.orbit_threshold, "orbit ")] if args.orbit_threshold is not None else []
             if args.orbit_long:
                 passes.append((*args.orbit_long, f"orbit{args.orbit_long[0]} "))
@@ -1790,7 +1845,8 @@ def main():
                 print(f"{t:%H:%M} follow-up error: {e}", file=sys.stderr)
             for ch in chains:
                 revived = revivable(ch[-1], t) if len(ch) == REVIVE else None
-                if (len(ch) == args.link and not is_known(ch[-1], t) or revived) \
+                off_lane = all(k.get("found_by") == "off-lane" for k in ch)
+                if (len(ch) == (OFF_LANE_LINK if off_lane else args.link) and not is_known(ch[-1], t) or revived) \
                         and not followed(ch[-1], t, pending) \
                         and moves([dict(c, t=datetime.fromisoformat(c["time"])) for c in ch]):
                     c = ch[-1]
@@ -1809,7 +1865,20 @@ def main():
                         print(f"{t:%H:%M} track at ({c['x']:.0f},{c['y']:.0f}) is {why}", file=sys.stderr)
                         continue
                     # the raw-frame motion where there was enough to fit it, else the search's
-                    why = off_flow(field, c["x"], c["y"], m.vx, m.vy, seq.shape[0])
+                    if off_lane:
+                        # no lane to hold it to: a planet (bright, steady, and
+                        # straight enough to be confirmed), or too slow to be a comet
+                        body = near_planet(c["x"], c["y"], t)
+                        if body or np.hypot(m.vx, m.vy) < OFF_LANE_SPEED:
+                            why = f"{body}, {PLANET_PX} px or less away" if body else \
+                                f"slow off the lane ({np.hypot(m.vx, m.vy):.2f} px/frame over {len(m.points)} frames)"
+                            remember(c, f"auto: {why}")
+                            log("planet" if body else "stationary", ch, now_utc, note=why)
+                            print(f"{t:%H:%M} track at ({c['x']:.0f},{c['y']:.0f}) is {why}", file=sys.stderr)
+                            continue
+                        why = None
+                    else:
+                        why = off_flow(field, c["x"], c["y"], m.vx, m.vy, seq.shape[0])
                     if why:
                         remember(c, f"auto: {why}")
                         log("off-lane", ch, now_utc, note=why)
@@ -1862,8 +1931,9 @@ def main():
                     off, speed = sunward(c, sun_xy)
                     paged = pageworthy(c, sun_xy, px, flow)
                     motion_ok = paged  # heading and speed alone, before the orbit and line holds
-                    found_by = "orbit" if all(k.get("found_by") == "orbit" for k in ch) else None
-                    held = found_by and paged and not args.orbit_pages
+                    found_by = "orbit" if all(k.get("found_by") == "orbit" for k in ch) else "off-lane" if off_lane else None
+                    # off the lane nothing says a candidate is a comet but lasting: its page waits for the confirmation
+                    held = found_by == "off-lane" or (found_by and paged and not args.orbit_pages)
                     # the orbit search's own tracks are on a Kreutz orbit already
                     rms = orbit_rms(ch) if ORBIT_GATE and paged and not found_by else None
                     off_orbit = rms is not None and rms > OFF_ORBIT_RMS
@@ -1904,7 +1974,8 @@ def main():
                         animation(seq, ch, stem.with_suffix(".gif"))
                     except Exception as e:
                         print(f"{t:%H:%M} animation failed: {e}", file=sys.stderr)
-                    quiet = None if paged else "found by the orbit search only, not paged" if held \
+                    quiet = None if paged else "off the Kreutz lane, not paged until it's confirmed" if found_by == "off-lane" \
+                        else "found by the orbit search only, not paged" if held \
                         else f"fits no Kreutz orbit ({rms}\"), not paged" if off_orbit \
                         else f"a line runs through it ({line:.1f}), not paged" if on_line \
                         else f"{px} px off the Kreutz lane at {speed:.1f} px/frame, not paged" if gate == "lane" \

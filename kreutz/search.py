@@ -93,8 +93,9 @@ def velocity_grid(star_v):
     return np.stack([vx[keep], vy[keep]], axis=1)
 
 
-def _roi(seq: Sequence):
-    """Bounding box (rows, cols) of the search region, and a mask over it."""
+def _roi(seq: Sequence, off_lane=False):
+    """Bounding box (rows, cols) of the search region, and a mask over it:
+    the annulus within the sector, or with off_lane the rest of the annulus."""
     sr, sc = seq.sun_rc()
     H, W = seq.shape
     rows = np.arange(H)
@@ -110,7 +111,7 @@ def _roi(seq: Sequence):
         from .lane import season_sector  # (lane imports this module)
         center, half = season_sector(seq.times[-1], (sx, sy)) or (0.0, 180.0)
     off = (ang - center + 180) % 360 - 180
-    m = (r >= R_MIN) & (r <= R_MAX) & (np.abs(off) <= half)
+    m = (r >= R_MIN) & (r <= R_MAX) & ((np.abs(off) > half) if off_lane else (np.abs(off) <= half))
     m &= (rr >= EDGE_PX) & (rr < H - EDGE_PX) & (cc >= EDGE_PX) & (cc < W - EDGE_PX)
     rs, cs = np.nonzero(m)
     box = (slice(rs.min(), rs.max() + 1), slice(cs.min(), cs.max() + 1))
@@ -189,15 +190,19 @@ def _torch():
     return _TORCH[0]
 
 
-def search(seq: Sequence, last: int, n: int, threshold: float):
-    """Candidates in the window of n frames ending at frame `last`."""
+def search(seq: Sequence, last: int, n: int, threshold: float, off_lane=False):
+    """Candidates in the window of n frames ending at frame `last`: in the
+    Kreutz sector, moving within HEADING_MIN..HEADING_MAX of straight at
+    the Sun; or with off_lane in the rest of the annulus, moving any way
+    (a comet of another group, or of none, comes from anywhere and may be
+    leaving)."""
     idx, _ = window_frames(seq, last, n)
     # Steps before the last frame at the true time offsets: CCOR's frames
     # are whole steps apart, LASCO's run at 10.6 minutes for hours at a
     # time against a 12-minute step, which rounding would turn into a
     # third of a frame's motion of error over four frames.
     back = np.array([(seq.times[last] - seq.times[i]) / CADENCE for i in idx])
-    box, mask = _roi(seq)
+    box, mask = _roi(seq, off_lane)
     drow, dcol = seq.star_drift(last)
     vel = velocity_grid((dcol, -drow))
     pad = int(np.ceil(SPEED_MAX * max(n - 1, back.max()))) + 1  # (back can be 3.1 steps at n=4 on LASCO)
@@ -220,7 +225,7 @@ def search(seq: Sequence, last: int, n: int, threshold: float):
         x, y = seq.rc_to_report(r + box[0].start, c + box[1].start)
         to_sun = np.degrees(np.arctan2(sy - y, sx - x))
         heading = (np.degrees(np.arctan2(vy, vx)) - to_sun + 180) % 360 - 180
-        if not HEADING_MIN <= heading <= HEADING_MAX:
+        if not off_lane and not HEADING_MIN <= heading <= HEADING_MAX:
             continue
         per = []
         for fr, b in zip(frames, back):
