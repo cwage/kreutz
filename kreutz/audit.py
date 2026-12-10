@@ -67,7 +67,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import DATA
+from . import DATA, comets
 from .evaluate import FRAME, amended, report_points, retracted
 from .instrument import CURRENT as INSTRUMENT, INSTRUMENTS
 from .lane import field_or_none
@@ -430,6 +430,14 @@ def main():
     if args.loop:
         loop(args.digest)
         return
+    if not args.since:
+        # the status page's archive of past comets (comets.py): rewritten here
+        # because the loop runs this half-hourly for every instrument, and it
+        # needs nothing from Sungrazer, so it comes before the fetch can fail
+        try:
+            comets.write()
+        except Exception as e:
+            print(f"[{INSTRUMENT.label}] comets: {e}", flush=True)
     try:
         lines = audit(args.since)
     except OSError as e:  # Sungrazer resets connections now and then: say so only if it keeps up

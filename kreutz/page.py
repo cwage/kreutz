@@ -7,7 +7,8 @@ data/instruments.json (every instrument in instrument.py: its label, its
 live directory and the prefix of its measure command), and replaces each
 existing live directory's status.html with a redirect to the page. The
 page reads instruments.json, then each live directory's status.json, so
-an instrument whose watcher isn't running just shows as such. Every
+an instrument whose watcher isn't running just shows as such, and each
+one's comets.json (kreutz.comets) for its Comets tab. Every
 watcher does this when it starts; run it by hand after changing the page
 without restarting them.
 """

@@ -12,6 +12,7 @@
   h1 { font-size: 18px; margin: 0 0 4px; }
   h2 { font-size: 13px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em;
        margin: 24px 0 8px; }
+  h2 a { text-transform: none; letter-spacing: 0; margin-left: 8px; color: var(--known); }
   .meta { color: var(--dim); }
   .following .row { background: var(--card); border: 1px solid var(--line); border-radius: 8px;
                     padding: 10px 12px; margin-bottom: 8px; }
@@ -21,13 +22,15 @@
   .candidate { background: var(--hot); } .confirmed { background: var(--ok); }
   .known { background: var(--known); } .quiet { background: var(--bad); }
   .hint { background: none; color: var(--known); border: 1px solid var(--known); font-weight: 500; } .hint a { color: var(--known); }
+  .plain { background: none; color: var(--dim); border: 1px solid var(--line); font-weight: 500; }
   .lead { background: var(--ok); } .lag { background: var(--line); color: var(--fg); font-weight: 500; }
   .row { display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line); }
   .row img { width: 160px; border-radius: 4px; background: #000; flex: none; }
+  .small .row img { width: 96px; }
   code { color: var(--fg); background: #000; padding: 1px 5px; border-radius: 3px; font-size: 12px; }
   .cmd { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
   .empty { color: var(--dim); font-style: italic; }
-  .row img { cursor: zoom-in; }
+  .row img, .comet img { cursor: zoom-in; }
   img[tabindex]:focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
   dialog { background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 8px;
            padding: 12px; max-width: calc(100vw - 32px); }
@@ -35,31 +38,81 @@
   dialog img { display: block; max-width: calc(100vw - 56px); max-height: calc(100vh - 140px);
                background: #000; margin: 8px auto 0; }
   .bar { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
-  .bar button { background: none; border: 1px solid var(--line); color: var(--fg); border-radius: 999px;
-                padding: 2px 10px; cursor: pointer; font: inherit; font-size: 12px; }
-  .bar button.on { background: var(--fg); color: #000; border-color: var(--fg); }
+  .bar button, .chips button, .tabs button {
+    background: none; border: 1px solid var(--line); color: var(--fg); border-radius: 999px;
+    padding: 2px 10px; cursor: pointer; font: inherit; font-size: 12px; }
+  .bar button.on, .chips button.on { background: var(--fg); color: #000; border-color: var(--fg); }
   .bar .x { margin-left: auto; }
   .inst { background: none; color: var(--fg); border: 1px solid var(--dim); font-weight: 500; }
-  .watchers { margin: 6px 0 0; }
-  .watchers div { color: var(--dim); }
-  .watchers b { color: var(--fg); }
-  .watchers .down b { color: var(--dim); }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-  .chips button { background: none; border: 1px solid var(--line); color: var(--fg); border-radius: 999px;
-                  padding: 2px 10px; cursor: pointer; font: inherit; font-size: 12px; }
-  .chips button.on { background: var(--fg); color: #000; border-color: var(--fg); }
+  .tabs { display: flex; gap: 4px; margin: 12px 0 0; border-bottom: 1px solid var(--line); }
+  .tabs button { border-radius: 6px 6px 0 0; border-bottom: none; font-size: 14px; padding: 5px 14px; color: var(--dim); }
+  .tabs button.on { color: var(--fg); background: var(--card); font-weight: 600; }
+  .verdict { margin: 14px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+             background: var(--card); }
+  .verdict.act { border-color: var(--hot); }
+  .verdict b.act { color: var(--hot); }
+  details { margin-top: 16px; }
+  summary { cursor: pointer; color: var(--dim); }
+  summary b { color: var(--fg); font-weight: 600; }
+  details .watchers div { color: var(--dim); } details .watchers b { color: var(--fg); }
+  details .watchers .down b { color: var(--dim); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+  .comet { background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .comet img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: #000; }
+  .comet img.wide { aspect-ratio: 2; }  /* an alert's own animation, two panels side by side */
+  .comet .body { padding: 8px 10px 10px; }
+  .comet .title { font-weight: 600; margin-bottom: 4px; }
+  .comet .meta a { color: var(--fg); }
+  footer { margin-top: 32px; color: var(--dim); font-size: 12px; }
 </style>
 </head>
 <body>
 <h1>kreutz live</h1>
-<div class="watchers" id="meta">loading instruments.json…</div>
+<div class="tabs" id="tabs"></div>
 <div class="chips" id="chips"></div>
 
-<h2>Following</h2>
-<div class="following" id="following"></div>
+<div id="tab-live">
+  <div class="verdict" id="verdict">loading instruments.json…</div>
 
-<h2>Recent decisions</h2>
-<div id="recent"></div>
+  <h2>Comets in view</h2>
+  <div class="following" id="inview"></div>
+
+  <div id="watching-section">
+    <h2>Watching</h2>
+    <div class="meta">Passed the page gates but too weak to say yet. One that holds up pages REPORT and moves up; most fade within the hour.</div>
+    <div class="following small" id="watching"></div>
+  </div>
+
+  <details id="held">
+    <summary id="held-summary"></summary>
+    <div class="meta">Followed, but held by a gate (wrong heading, off the lane, no Kreutz orbit, a line through it): never paged unless the follow-up confirms it, and then it moves up. Over 2026-10-24..12-05, 148 of 159 of these came to nothing.</div>
+    <div class="small" id="held-rows"></div>
+  </details>
+
+  <h2>Recent comets <a href="#comets" onclick="setTab('comets'); return false">all of them →</a></h2>
+  <div class="grid" id="recent-comets"></div>
+
+  <details id="noise">
+    <summary id="noise-summary"></summary>
+    <div class="meta">The watchers' last decisions that weren't comets: chains vetoed as stars, lines or off the lane, and candidates that faded or were rejected.</div>
+    <div class="small" id="noise-rows"></div>
+  </details>
+
+  <details id="watchers">
+    <summary id="watchers-summary"></summary>
+    <div class="watchers" id="meta"></div>
+  </details>
+</div>
+
+<div id="tab-comets" hidden>
+  <div class="chips" id="comet-chips"></div>
+  <div class="meta" id="comets-note" style="margin: 10px 0"></div>
+  <div class="grid" id="comets"></div>
+</div>
+
+<footer>Chains under three windows are mostly noise and aren't followed.
+  <a href="audit-digest.txt">The audit's daily digest</a> lists what was missed and what came to nothing.</footer>
 
 <dialog id="box">
   <div class="bar">
@@ -75,10 +128,12 @@
 <script>
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 const hhmm = iso => iso ? iso.slice(5, 16).replace('T', ' ') + ' UTC' : '?';
+const short = iso => iso ? iso.slice(5, 16).replace('T', ' ') : '?';
 const ago = iso => {
   const m = Math.round((Date.now() - Date.parse(iso + 'Z')) / 60000);
   return m < 60 ? `${m} min ago` : `${(m / 60).toFixed(1)} h ago`;
 };
+const $ = id => document.getElementById(id);
 const link = (k, text) => k && k.url ? `<a href="${esc(k.url)}" target="_blank" rel="noopener">${text}</a>` : text;
 // The Sungrazer report that fits the object, as of the last snapshot: by
 // position, a report from this instrument; or by time (and lane), a
@@ -90,6 +145,9 @@ const link = (k, text) => k && k.url ? `<a href="${esc(k.url)}" target="_blank" 
 // (2026-10-23: a bright CCOR-1 comet read as "likely Chuck Fields's" off
 // a C3 report, and looked taken when nobody had reported it in CCOR-1).
 const reportedHere = k => !!k && (k.how === 'position' || k.how === 'orbit');
+// ... and by sky, another camera's report of a comet that is where ours
+// is: the same comet, so the object is somebody's, though not reported here.
+const matched = k => reportedHere(k) || (!!k && k.how === 'sky');
 const reportBadge = (k, inst) => {
   if (!k) return `<span class="badge candidate">UNREPORTED</span>`;
   const when = k.posted_utc ? ` ${hhmm(k.posted_utc)}` : '';
@@ -107,9 +165,11 @@ const reportBadge = (k, inst) => {
     return `<span class="badge known">${link(k, `${esc(k.reporter)}'s comet (reported in ${esc(k.telescope || 'another camera')}${when})`)}</span>`
       + `<span class="badge hint">no report${here} yet</span>`;
   }
-  const hint = `maybe ${esc(k.reporter)}'s ${esc(k.telescope || 'other-instrument')} comet,${when} (matched by time only)`;
-  return `<span class="badge candidate">UNREPORTED${here}</span><span class="badge hint">${link(k, hint)}</span>`;
+  return `<span class="badge candidate">UNREPORTED${here}</span>${maybeBadge(k)}`;
 };
+// a report matched by time only: a hint, never a claim
+const maybeBadge = k => !k || matched(k) ? ''
+  : `<span class="badge hint">${link(k, `maybe ${esc(k.reporter)}'s ${esc(k.telescope || 'other-instrument')} comet,${k.posted_utc ? ` ${hhmm(k.posted_utc)}` : ''} (matched by time only)`)}</span>`;
 const bust = (p, iso) => p ? `${p}?${encodeURIComponent(iso || '')}` : null;
 const utc = iso => Date.parse(iso.endsWith('Z') ? iso : iso + 'Z');
 const span = ms => {
@@ -134,27 +194,63 @@ const leadBadge = (k, foundIso, confirmedIso) => {
 const opener = name => `role="button" tabindex="0" onclick="openBox('${esc(name)}')" `
   + `onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openBox('${esc(name)}'); }"`;
 
-// A followed object: laid out like a decided one, picture left, text right.
+// What a followed object is, by what the watcher itself has decided:
+//   comet     confirmed by the follow-up, or paged REPORT, or matched to a
+//             report by where it is: what the page is for
+//   watching  passed the page gates, stack still weak: pages if it holds
+//   held      a page gate held it: never pages unless it's confirmed
+// Before this the page gave all three the same orange UNREPORTED card, and
+// over 2026-10-24..12-05 the held ones were 93% noise.
+const tier = f => f.stage === 'confirmed' || f.report_paged || matched(f.report) ? 'comet'
+  : f.paged === false ? 'held' : 'watching';
+// a comet in view that nobody has reported from anywhere: the one thing to act on
+const toReport = f => tier(f) === 'comet' && !matched(f.report);
+
+const stackLine = f => f.stack && f.stack.z != null
+  ? `· stack z ${f.stack.z} over ${f.stack.n} frames${f.stack.z >= (f._inst.real_z || 8) ? ', reads real' : ` (reads real at ${f._inst.real_z || 8})`}` : '';
+const whyHeld = f => f.found_by === 'orbit' && f.paged === false ? 'orbit search only'
+  : f.on_line ? `a line runs through it (${f.line_score})`
+  : f.off_orbit ? `fits no Kreutz orbit (${f.orbit_rms}")`
+  : f.paged === false && f.page_gate === 'lane' ? `${f.lane_px} px off the lane`
+  : f.paged === false && f.page_gate === 'flow' ? `${f.flow_deg}° off the lane's flow`
+  : f.paged === false ? `${f.heading_deg}° off sunward`
+  : f.near_lane === false ? `${f.lane_px} px off the lane` : '';
+const where = f => `${esc(f.name)} · first seen ${hhmm(f.first)} · last seen ${hhmm(f.last_seen)}
+  · at ${f.x.toFixed(0)},${f.y.toFixed(0)} · ${Math.hypot(f.vx, f.vy).toFixed(1)} px/frame
+  ${f.misses ? `· missing ${f.misses} frame(s)` : ''}${f.rendering ? ' · rendering…' : ''}`;
+const followPic = f => {
+  const pic = f.pictures ? bust(f.pictures.preview, f.pictures.made_utc) : bust(f.gif, f.first);
+  const what = f.pictures ? 'render so far; click for more' : 'vetting animation';
+  return `<img src="${pic}" alt="${what}" title="${what}" loading="lazy" ${opener(f._key)}>`;
+};
+
+// A comet in view: picture left, text right, and the measure command.
 function card(f) {
   const stage = f.stage === 'confirmed'
     ? `<span class="badge confirmed">confirmed, ${f.points} frames</span>`
     : `<span class="badge candidate">candidate, ${f.points} frame${f.points === 1 ? '' : 's'} measured</span>`;
-  const pic = f.pictures ? bust(f.pictures.preview, f.pictures.made_utc) : bust(f.gif, f.first);
-  const what = f.pictures ? 'render so far; click for more' : 'vetting animation';
+  const held = whyHeld(f);
   return `<div class="row">
-    <img src="${pic}" alt="${what}" title="${what}" loading="lazy" ${opener(f._key)}>
+    ${followPic(f)}
     <div>${instBadge(f)}${stage}${reportBadge(f.report, f._inst)}${reportedHere(f.report) ? leadBadge(f.report, f.first_found_utc || f.decided_utc, f.first_confirmed_utc || f.confirmed_utc) : ''}
-      <div class="meta">${esc(f.name)} · first seen ${hhmm(f.first)} · last seen ${hhmm(f.last_seen)}
-        · at ${f.x.toFixed(0)},${f.y.toFixed(0)} · ${Math.hypot(f.vx, f.vy).toFixed(1)} px/frame
-        ${f.misses ? `· missing ${f.misses} frame(s)` : ''}${f.rendering ? ' · rendering…' : ''}
-        ${f.stack && f.stack.z != null ? `· stack z ${f.stack.z} over ${f.stack.n} frames${f.stack.z >= (f._inst.real_z || 8) ? ', reads real' : ''}` : ''}
+      <div class="meta">${where(f)} ${stackLine(f)}
         ${f.others ? `· ${f.others} Kreutz report(s) from other instruments` : ''}
-        ${f.found_by === 'orbit' && f.paged === false ? '· orbit search only, not paged' : f.on_line ? `· a line runs through it (${f.line_score}), not paged` : f.off_orbit ? `· fits no Kreutz orbit (${f.orbit_rms}"), not paged` : f.paged === false && f.page_gate === 'lane' ? `· ${f.lane_px} px off the lane, not paged` : f.paged === false && f.page_gate === 'flow' ? `· ${f.flow_deg}° off the lane's flow, not paged` : f.paged === false ? `· ${f.heading_deg}° off sunward, not paged` : f.near_lane === false ? `· ${f.lane_px} px off the lane, not paged` : ''}</div>
+        ${held ? `· ${held}, held at the alert` : ''}</div>
       <code class="cmd">${esc(f._inst.measure_prefix)}${esc(f.alert)}</code>
     </div></div>`;
 }
 
-const LABEL = {alert: 'candidate', confirmed: 'confirmed', reported: 'already reported',
+// One the watcher is still making its mind up about, or holding: no claim.
+function lesser(f) {
+  const held = tier(f) === 'held';
+  return `<div class="row">
+    ${followPic(f)}
+    <div>${instBadge(f)}<span class="badge plain">${held ? `held: ${esc(whyHeld(f))}` : 'watching'}</span><span class="badge plain">${f.points} frame${f.points === 1 ? '' : 's'} measured</span>${maybeBadge(f.report)}
+      <div class="meta">${where(f)} ${stackLine(f)}</div>
+    </div></div>`;
+}
+
+const LABEL = {alert: 'candidate', confirmed: 'confirmed', reported: 'already reported', report: 'paged REPORT',
                star: 'a star', stationary: 'not moving', 'off-lane': 'off the lane',
                ghost: 'yesterday\'s ghost', line: 'a line, not a point',
                rejected: 'rejected', faded: 'faded', ended: 'ended'};
@@ -162,8 +258,7 @@ const LABEL = {alert: 'candidate', confirmed: 'confirmed', reported: 'already re
 // view; older entries don't say which
 const label = r => r.kind !== 'ended' ? (LABEL[r.kind] || r.kind)
   : r.where === 'edge' ? 'left the field' : r.where === 'lost' ? 'lost by the follow-up' : 'ended';
-const JUNK = ['star', 'stationary', 'off-lane', 'ghost', 'line', 'rejected', 'faded'];  // never 'unreported'
-const STYLE = {alert: 'candidate', confirmed: 'confirmed', reported: 'known'};
+const STYLE = {alert: 'plain', confirmed: 'confirmed', reported: 'known'};
 
 // One row per object: its decisions in the log, oldest first.
 function group(recent) {
@@ -175,41 +270,91 @@ function group(recent) {
   }
   return [...by.values()].sort((a, b) => b.at(-1).decided_utc.localeCompare(a.at(-1).decided_utc));
 }
+const reportOf = hist => hist.at(-1).report || [...hist].reverse().map(r => r.report).find(Boolean) || null;
+// Was a decided object a comet: matched to a report by where it is, or
+// confirmed and not rejected afterwards (comets.is_comet, which writes the
+// archive, says the same).
+function cometHist(hist) {
+  const kinds = hist.map(r => r.kind), c = kinds.indexOf('confirmed');
+  return matched(reportOf(hist)) || (c >= 0 && !kinds.slice(c).includes('rejected'));
+}
+// ... and as the archive would record it (comets.record), for a comet
+// decided since the archive was last written
+function fromHist(hist) {
+  const last = hist.at(-1);
+  const firstOf = k => [...hist].reverse().map(r => r[k]).find(Boolean);
+  return {...last, first: hist[0].first, last: last.last, report: reportOf(hist),
+          frames: Math.max(...hist.map(r => r.frames || 0)) || null,
+          history: hist.map(r => ({kind: r.kind, decided_utc: r.decided_utc})),
+          found_utc: firstOf('found_utc'), confirmed_utc: firstOf('confirmed_utc'),
+          first_found_utc: firstOf('first_found_utc'), first_confirmed_utc: firstOf('first_confirmed_utc')};
+}
 
+// A decision that wasn't a comet: a veto, or a candidate that came to nothing.
 function row(hist) {
   const last = hist.at(-1), first = hist[0];
-  // the report it's matched to: on its latest entry, else on any earlier
-  // one (an older 'ended' entry carries no match, and the live report feed
-  // may be down when the page is written)
-  const matched = last.report || [...hist].reverse().map(r => r.report).find(Boolean) || null;
-  // noise that faded, or a star, isn't 'unreported'; only a real match is worth a badge
-  const report = JUNK.includes(last.kind) && !matched ? '' : reportBadge(matched, last._inst);
-  // when the comet was first found and confirmed here, over every alert
-  // matched to the same report (a faint one lost and found again gets a
-  // new alert, which isn't when we found it), else this alert's own times
-  // (from its files), else whatever of its history is in the window
-  const firstOf = k => [...hist].reverse().map(r => r[k]).find(Boolean);
-  const found = firstOf('first_found_utc') || last.found_utc || (hist.find(r => ['alert', 'reported'].includes(r.kind)) || {}).decided_utc;
-  const confirmed = firstOf('first_confirmed_utc') || last.confirmed_utc || (hist.find(r => r.kind === 'confirmed') || {}).decided_utc;
-  const lead = report && reportedHere(matched) ? leadBadge(matched, found, confirmed) : '';
-  const extra = last.kind === 'confirmed' ? ` ${last.frames} frames, ${esc(last.note)}`
-              : last.kind === 'ended' ? ` after ${last.frames} frames`
-              : last.note ? ` ${esc(last.note)}` : '';
+  const extra = last.note ? ` ${esc(last.note)}` : '';
   const timeline = hist.map(r => `${label(r)} ${hhmm(r.decided_utc).slice(6, 11)}`).join(' → ');
-  const pic = last.pictures ? last.pictures.preview : last.gif;
-  const stamp = last.pictures ? last.pictures.made_utc : last.decided_utc;
   return `<div class="row">
-    ${pic ? `<img src="${bust(pic, stamp)}" alt="pictures of ${esc(last.name)}" loading="lazy" ${opener(last._key)}>` : ''}
-    <div>${instBadge(last)}<span class="badge ${STYLE[last.kind] || 'quiet'}">${label(last)}</span>${report}${lead}${extra}
+    ${last.gif ? `<img src="${bust(last.gif, last.decided_utc)}" alt="pictures of ${esc(last.name)}" loading="lazy" ${opener(last._key)}>` : ''}
+    <div>${instBadge(last)}<span class="badge ${STYLE[last.kind] || 'quiet'}">${label(last)}</span>${maybeBadge(reportOf(hist))}${extra}
       <div class="meta">${timeline} UTC (${ago(last.decided_utc)}) · seen ${hhmm(first.first)} → ${hhmm(last.last)}
         at ${last.x.toFixed(0)},${last.y.toFixed(0)}${last.name ? ` · ${esc(last.name)}` : ''}</div>
     </div></div>`;
 }
 
+// The archive: every comet the watchers have had (comets.json, written by
+// kreutz.comets for each instrument), grouped into comets by the report
+// they're matched to, so one comet seen by three cameras is one card.
+const newest = g => g.map(c => c.last).sort().at(-1);
+function comets(records) {
+  const by = new Map();
+  for (const c of records) {
+    const k = matched(c.report) && c.report.id ? c.report.id : c._key;
+    if (!by.has(k)) by.set(k, []);
+    by.get(k).push(c);
+  }
+  const groups = [...by.values()];
+  for (const g of groups) g.sort((a, b) => a.first.localeCompare(b.first));
+  return groups.sort((a, b) => newest(b).localeCompare(newest(a)));
+}
+const confirmedOne = c => c.history.some(h => h.kind === 'confirmed') && c.kind !== 'rejected';
+// a small picture for a card: a render's still (a few kB, where its
+// animations run to megabytes), else the alert's own animation
+function thumb(c) {
+  const st = c.pictures ? c.pictures.styles || {} : {};
+  const still = (st.soft || {}).still || Object.values(st).map(v => v.still).find(Boolean);
+  return c.pictures ? bust(still || c.pictures.preview, c.pictures.made_utc) : bust(c.gif, c.decided_utc);
+}
+const fate = c => c.kind === 'ended' ? (c.where === 'edge' ? 'left the field' : c.where === 'lost' ? 'lost' : 'ended')
+  : c.kind === 'faded' ? 'faded' : c.kind === 'rejected' ? 'rejected by the follow-up' : 'in view';
+
+function cometCard(g) {
+  // the face: the sighting with pictures followed longest
+  const face = [...g].sort((a, b) => (!!b.pictures - !!a.pictures) || ((b.frames || 0) - (a.frames || 0)))[0];
+  const k = g.map(c => c.report).find(matched) || null;
+  const found = g.map(c => c.first_found_utc || c.found_utc).filter(Boolean).sort()[0];
+  const conf = g.map(c => c.first_confirmed_utc || c.confirmed_utc).filter(Boolean).sort()[0];
+  const group = k && k.group && k.group !== 'Kreutz' ? `<span class="badge plain">${esc(k.group)} group</span>` : '';
+  const state = g.some(confirmedOne) ? '<span class="badge confirmed">confirmed</span>'
+    : '<span class="badge plain">sighted, not confirmed</span>';
+  const sightings = g.map(c => `<div><a href="#${esc(c._key)}" onclick="openBox('${esc(c._key)}'); return false">${esc(c._inst.label)}</a>
+    ${short(c.first)} → ${short(c.last).slice(c.first.slice(0, 10) === c.last.slice(0, 10) ? 6 : 0)}${c.frames ? ` · ${c.frames} frames` : ''} · ${fate(c)}</div>`).join('');
+  return `<div class="comet">
+    <img src="${thumb(face)}" ${face.pictures ? '' : 'class="wide" '}alt="pictures of ${esc(face.name)}" loading="lazy" ${opener(face._key)}>
+    <div class="body">
+      <div class="title">${esc(g[0].first.slice(0, 10))} · ${k ? link(k, esc(k.reporter || k.id)) : 'no report matched'}</div>
+      <div>${state}${group}${reportedHere(k) ? leadBadge(k, found, conf) : ''}</div>
+      <div class="meta">${sightings}</div>
+    </div></div>`;
+}
+
 // The lightbox: one object's pictures, by view (crop, field, still, or the
-// plain preview) and style preset. The last choice is remembered.
-let objects = {}, boxState = {name: null, view: 'field', style: 'soft'};
-try { Object.assign(boxState, JSON.parse(localStorage.getItem('box') || '{}'), {name: null}); } catch (e) {}
+// plain preview) and style preset. It opens on the field view in the soft
+// preset wherever the object has one (drawBox falls back where it hasn't);
+// a choice made in it lasts until it's closed.
+const BOX_FIRST = {view: 'field', style: 'soft'};
+let objects = {}, boxState = {name: null, ...BOX_FIRST};
 
 function pictureFor(o, view, style) {
   const p = o.pictures;
@@ -219,9 +364,9 @@ function pictureFor(o, view, style) {
 }
 
 function openBox(name) {
-  boxState.name = name;
+  Object.assign(boxState, BOX_FIRST, {name});
   drawBox();
-  const box = document.getElementById('box');
+  const box = $('box');
   if (!box.open) box.showModal();
   history.replaceState(null, '', `#${name}`);
 }
@@ -237,26 +382,25 @@ function drawBox() {
   }
   const src = pictureFor(o, boxState.view, boxState.style);
   const btn = (key, val, on) => `<button class="${on ? 'on' : ''}" onclick="pick('${key}', '${val}')">${val}</button>`;
-  document.getElementById('box-name').textContent = `${o._inst.label} · ${o.name}`;
-  document.getElementById('box-views').innerHTML =
-    views.map(v => btn('view', v, v === boxState.view)).join('');
-  document.getElementById('box-styles').innerHTML =
+  $('box-name').textContent = `${o._inst.label} · ${o.name}`;
+  $('box-views').innerHTML = views.map(v => btn('view', v, v === boxState.view)).join('');
+  $('box-styles').innerHTML =
     boxState.view === 'preview' ? '' : styles.map(st => btn('style', st, st === boxState.style)).join('');
-  document.getElementById('box-img').src = src ? bust(src, o.stamp) : '';
-  document.getElementById('box-file').href = src || '';
-  try { localStorage.setItem('box', JSON.stringify({view: boxState.view, style: boxState.style})); } catch (e) {}
+  $('box-img').src = src ? bust(src, o.stamp) : '';
+  $('box-file').href = src || '';
 }
 
 function pick(key, val) { boxState[key] = val; drawBox(); }
-document.getElementById('box').addEventListener('close', () => history.replaceState(null, '', ' '));
+// a closed lightbox leaves the address at the tab, so a reload comes back to it
+$('box').addEventListener('close', () => { boxState.name = null; history.replaceState(null, '', tab === 'comets' ? '#comets' : ' '); });
 
 // Every instrument's watcher, from instruments.json (kreutz.page): each
-// has its own live directory, and paths in its status.json are relative
-// to that directory, so they're rebased here onto this page's.
+// has its own live directory, and paths in its status.json and comets.json
+// are relative to that directory, so they're rebased here onto this page's.
 const instBadge = o => SHOWN.length > 1 ? `<span class="badge inst">${esc(o._inst.label)}</span>` : '';
 let SHOWN = [];
-let only = null;
-try { only = localStorage.getItem('only'); } catch (e) {}
+let only = null, picsOnly = true, tab = location.hash === '#comets' ? 'comets' : 'live';
+try { only = localStorage.getItem('only'); picsOnly = localStorage.getItem('picsOnly') !== '0'; } catch (e) {}
 
 function rebase(o, inst) {
   const at = p => p ? `${inst.live}/${p}` : p;
@@ -271,71 +415,150 @@ function rebase(o, inst) {
   return out;
 }
 
+const isStale = s => (Date.now() - Date.parse(s.updated_utc + 'Z')) > 45 * 60000;
 function watcherLine(inst, s, err) {
   if (!s) return `<div class="down"><b>${esc(inst.label)}</b> · no watcher (${esc(err)})</div>`;
-  const stale = (Date.now() - Date.parse(s.updated_utc + 'Z')) > 45 * 60000;
-  return `<div><b>${esc(inst.label)}</b> · window ${hhmm(s.window_utc)} · updated ${ago(s.updated_utc)}${stale ? ' <b>(stale: is the watcher running?)</b>' : ''}${s.waiting ? ` · <b>${esc(s.waiting)}</b>` : ''}
+  return `<div><b>${esc(inst.label)}</b> · window ${hhmm(s.window_utc)} · updated ${ago(s.updated_utc)}${isStale(s) ? ' <b>(stale: is the watcher running?)</b>' : ''}${s.waiting ? ` · <b>${esc(s.waiting)}</b>` : ''}
     · ${s.open} open chain(s)${s.longest ? `, longest ${s.longest} window(s) at ${s.longest_at[0].toFixed(0)},${s.longest_at[1].toFixed(0)}` : ''}</div>`;
 }
 
 function setOnly(key) {
   only = key;
   try { key ? localStorage.setItem('only', key) : localStorage.removeItem('only'); } catch (e) {}
-  refresh();
+  render();
 }
+function setTab(t) {
+  tab = t;
+  history.replaceState(null, '', t === 'comets' ? '#comets' : ' ');
+  render();
+  window.scrollTo(0, 0);
+}
+function setPicsOnly(on) {
+  picsOnly = on;
+  try { localStorage.setItem('picsOnly', on ? '1' : '0'); } catch (e) {}
+  render();
+}
+
+const getJson = async url => {
+  const r = await fetch(url, {cache: 'no-store'});
+  if (!r.ok) throw new Error(r.status === 404 ? 'not started' : `HTTP ${r.status}`);
+  return r.json();
+};
+let got = null, archive = {}, archived = 0, hashDone = false;
+const ARCHIVE_EVERY = 10 * 60000;  // comets.json changes every half hour at most
 
 async function refresh() {
   let insts;
   try {
-    insts = await (await fetch('instruments.json', {cache: 'no-store'})).json();
+    insts = await getJson('instruments.json');
   } catch (e) {
-    document.getElementById('meta').textContent = `instruments.json not readable (run kreutz.page): ${e}`;
+    $('verdict').textContent = `instruments.json not readable (run kreutz.page): ${e}`;
     return;
   }
-  const got = await Promise.all(insts.map(async inst => {
-    try {
-      const r = await fetch(`${inst.live}/status.json`, {cache: 'no-store'});
-      if (!r.ok) return {inst, err: r.status === 404 ? 'not started' : `HTTP ${r.status}`};
-      return {inst, s: await r.json()};
-    } catch (e) {
-      return {inst, err: String(e)};
-    }
-  }));
+  got = await Promise.all(insts.map(inst =>
+    getJson(`${inst.live}/status.json`).then(s => ({inst, s}), e => ({inst, err: e.message || String(e)}))));
+  if (Date.now() - archived > ARCHIVE_EVERY) {
+    archived = Date.now();
+    await Promise.all(insts.map(inst => getJson(`${inst.live}/comets.json`)
+      .then(a => { archive[inst.key] = a.comets.map(c => rebase(c, inst)); }, () => {})));
+  }
+  render();
+}
+
+function render() {
+  if (!got) return;
   const running = got.filter(g => g.s);
   if (only && !running.some(g => g.inst.key === only)) only = null;
   SHOWN = running.filter(g => !only || g.inst.key === only);
-  document.getElementById('meta').innerHTML =
-    got.filter(g => g.s || !only).map(g => watcherLine(g.inst, g.s, g.err)).join('')
-    + '<div>chains under three windows are mostly noise and aren\'t shown</div>';
-  document.getElementById('chips').innerHTML = running.length > 1
-    ? [`<button class="${only ? '' : 'on'}" onclick="setOnly(null)">all</button>`,
-       ...running.map(g => `<button class="${only === g.inst.key ? 'on' : ''}" onclick="setOnly('${esc(g.inst.key)}')">${esc(g.inst.label)}</button>`)].join('')
-    : '';
   const following = [], recent = [];
   for (const {inst, s} of SHOWN) {
-    following.push(...s.following.map(f => rebase(f, inst)));
+    const withZ = {...inst, real_z: s.real_z};  // where the instrument's stack reads real (stackcheck.REAL_Z)
+    following.push(...s.following.map(f => rebase(f, withZ)));
     recent.push(...s.recent.map(r => rebase(r, inst)));
   }
   following.sort((a, b) => (b.last_seen || '').localeCompare(a.last_seen || ''));
   recent.sort((a, b) => b.decided_utc.localeCompare(a.decided_utc));  // newest first, as one watcher writes it
+  const followed = new Set(following.map(f => f._key));
+  // decided objects no longer followed: comets (to the archive's cards) and the rest
+  const decided = group(recent).filter(h => !followed.has(h.at(-1)._key));
+  const past = SHOWN.flatMap(g => archive[g.inst.key] || []);
+  const inArchive = new Set(past.map(c => c._key));
+  const fresh = decided.filter(h => h.at(-1).name && cometHist(h) && !inArchive.has(h.at(-1)._key)).map(fromHist);
+  const noise = decided.filter(h => !(h.at(-1).name && cometHist(h)));
+  const all = comets([...fresh, ...past]);
+
   objects = {};
-  const newest = SHOWN.map(g => g.s.updated_utc).sort().at(-1);
-  for (const f of following) objects[f._key] = {...f, stamp: f.pictures ? f.pictures.made_utc : newest};
-  for (const r of recent) if (r.name && !objects[r._key]) objects[r._key] = {...r, stamp: r.pictures ? r.pictures.made_utc : r.decided_utc};
-  document.getElementById('following').innerHTML =
-    following.length ? following.map(card).join('') : '<div class="empty">nothing being followed</div>';
-  document.getElementById('recent').innerHTML =
-    recent.length ? group(recent).map(row).join('') : '<div class="empty">no decisions yet</div>';
+  const latest = SHOWN.map(g => g.s.updated_utc).sort().at(-1);
+  for (const f of following) objects[f._key] = {...f, stamp: f.pictures ? f.pictures.made_utc : latest};
+  for (const r of [...recent, ...past]) {
+    if (r.name && !objects[r._key]) objects[r._key] = {...r, stamp: r.pictures ? r.pictures.made_utc : r.decided_utc};
+  }
+
+  // the tabs, and the instrument chips under them
   const title = only ? `kreutz live · ${running.find(g => g.inst.key === only).inst.label}` : 'kreutz live';
   document.title = title;
   document.querySelector('h1').textContent = title;
+  $('tabs').innerHTML = [['live', 'Live'], ['comets', `Comets (${all.length})`]]
+    .map(([k, text]) => `<button class="${tab === k ? 'on' : ''}" onclick="setTab('${k}')">${text}</button>`).join('');
+  $('chips').innerHTML = running.length > 1
+    ? [`<button class="${only ? '' : 'on'}" onclick="setOnly(null)">all</button>`,
+       ...running.map(g => `<button class="${only === g.inst.key ? 'on' : ''}" onclick="setOnly('${esc(g.inst.key)}')">${esc(g.inst.label)}</button>`)].join('')
+    : '';
+  $('tab-live').hidden = tab !== 'live';
+  $('tab-comets').hidden = tab !== 'comets';
+
+  // Live: what needs a person first, then what's in view, then the rest
+  const inview = following.filter(f => tier(f) === 'comet');
+  const watching = following.filter(f => tier(f) === 'watching');
+  const held = following.filter(f => tier(f) === 'held');
+  const act = inview.filter(toReport);
+  const down = got.filter(g => (!g.s || isStale(g.s)) && (!only || g.inst.key === only));
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many || one + 's'}`;
+  $('verdict').className = `verdict${act.length ? ' act' : ''}`;
+  $('verdict').innerHTML = (act.length
+      ? `<b class="act">${n(act.length, 'comet')} in view with no report matched.</b> Look, measure, report.`
+      : inview.length ? `<b>Nothing to report.</b> ${n(inview.length, 'comet')} in view, already reported.`
+      : '<b>Nothing to report.</b> No comet in view.')
+    + ` <span class="meta">${watching.length ? `${watching.length} being watched · ` : ''}${held.length ? `${held.length} held · ` : ''}as of ${latest ? ago(latest) : '?'}</span>`
+    + (down.length ? ` <b class="act">${down.map(g => esc(g.inst.label)).join(', ')}: ${down.some(g => g.s) ? 'watcher stale' : 'no watcher'}</b>` : '');
+  $('inview').innerHTML = inview.length ? inview.map(card).join('') : '<div class="empty">none</div>';
+  $('watching-section').hidden = !watching.length;
+  $('watching').innerHTML = watching.map(lesser).join('');
+  $('held').hidden = !held.length;
+  $('held-summary').innerHTML = `<b>${n(held.length, 'held candidate')}</b>: not paged, almost always noise`;
+  $('held-rows').innerHTML = held.map(lesser).join('');
+  const lately = all.filter(g => !g.some(c => followed.has(c._key))).slice(0, 4);
+  $('recent-comets').innerHTML = lately.length ? lately.map(cometCard).join('')
+    : '<div class="empty">none yet (kreutz.comets writes the archive)</div>';
+  $('noise').hidden = !noise.length;
+  const oldest = noise.length ? noise.at(-1).at(-1).decided_utc : null;
+  $('noise-summary').innerHTML = `<b>${n(noise.length, 'other decision')}</b> since ${hhmm(oldest)}: vetoes, and candidates that came to nothing`;
+  $('noise-rows').innerHTML = noise.map(row).join('');
+  $('watchers-summary').innerHTML = `<b>${n(running.length, 'watcher')}</b>${latest ? `, latest window ${hhmm(SHOWN.map(g => g.s.window_utc).sort().at(-1))}` : ''}`;
+  $('meta').innerHTML = got.filter(g => g.s || !only).map(g => watcherLine(g.inst, g.s, g.err)).join('');
+
+  // Comets: the archive
+  const withPics = all.filter(g => g.some(c => c.pictures));
+  $('comet-chips').innerHTML =
+    `<button class="${picsOnly ? 'on' : ''}" onclick="setPicsOnly(true)">with pictures (${withPics.length})</button>`
+    + `<button class="${picsOnly ? '' : 'on'}" onclick="setPicsOnly(false)">every sighting (${all.length})</button>`;
+  const dates = past.map(c => c.first).sort();
+  $('comets-note').textContent = all.length
+    ? `Every comet the watchers have confirmed or matched to a Sungrazer report since ${dates[0] ? dates[0].slice(0, 10) : '?'}, newest first. Click a picture for the animations.`
+    : 'No archive yet: kreutz.comets writes it for each instrument (the audit loop does every half hour).';
+  $('comets').innerHTML = (picsOnly ? withPics : all).map(cometCard).join('');
+
   if (boxState.name) drawBox();
-  else if (location.hash.length > 1) {
-    // old links carry a bare name; find it under any instrument
+  else if (!hashDone && location.hash.length > 1 && location.hash !== '#comets') {
+    // a link to one object's pictures; old links carry a bare name, so find it under any instrument
     const h = decodeURIComponent(location.hash.slice(1));
     const key = objects[h] ? h : Object.keys(objects).find(k => k.endsWith(`:${h}`));
-    if (key) openBox(key);
+    if (key) {
+      if (!followed.has(key) && inArchive.has(key) && tab !== 'comets') { tab = 'comets'; return render(); }
+      openBox(key);
+    }
   }
+  hashDone = true;
 }
 refresh();
 setInterval(refresh, 60000);

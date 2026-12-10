@@ -174,6 +174,7 @@ Modules, each with usage in its docstring:
 | `kreutz.report` | measure an object frame by frame and print the block Sungrazer's report form takes |
 | `kreutz.notify` | post an alert or confirmation to an ntfy topic (the watcher's `--notify`) |
 | `kreutz.page` | write the one status page over every instrument's watcher, `data/index.html`, and `data/mark.html`, a frame player for circling things in a render (`mark.html?dir=render-ccor2/<name>/style-soft/field`) |
+| `kreutz.comets` | write the watcher's archive of past comets, `comets.json` in its live directory, for the status page's Comets tab (the audit loop does it every half hour) |
 | `kreutz.sync` | pull everything on the instrument's real-time feed to disk, beyond the hours the watcher needs (`--loop` to keep up) |
 | `kreutz.lanesamples` | lane samples for `lane.py` from archive runs: the windows of tracks matching the instrument's Kreutz reports |
 
@@ -344,6 +345,32 @@ directories, then each one's `status.json`. Every object carries an
 instrument badge, and chips at the top narrow the page to one. The
 watchers write the page and the list when they start, and `kreutz.page`
 does it by hand. The old per-watcher `status.html` pages now redirect to it.
+
+The page sorts what's followed by what the watcher has itself decided,
+and leads with one line: whether there is anything to report.
+
+- **Comets in view**: confirmed by the follow-up, paged REPORT, or
+  matched to a report by where it is. Only an unreported one of these is
+  orange.
+- **Watching**: passed the page gates, stack still weak. It moves up if
+  it pages; most fade within the hour.
+- **Held candidates**, folded away: held by a page gate, so never paged
+  unless confirmed. Over 2026-10-24..12-05, 148 of 159 came to nothing
+  (`scripts/alert-outcomes.py`), and each used to get the same orange
+  UNREPORTED card as a comet.
+- **Other decisions**, folded away: the vetoes (star, line, off-lane) and
+  the candidates that faded or were rejected.
+
+The **Comets** tab is every comet the watchers have had, since their logs
+began: an alert the follow-up confirmed and didn't take back, or one
+matched to a report by position, orbit or place on the sky, grouped by
+report so a comet three cameras saw is one card. A card's picture opens
+its animations, and the address then names the comet
+(`index.html#ccor2:<alert name>`), so it can be sent to someone.
+`kreutz.comets` writes each instrument's `comets.json` from its whole
+`log.jsonl`; `kreutz.audit` calls it on every run, so beside the audit
+loop the tab is at most half an hour behind, and a comet decided since
+then is taken from `status.json`.
 
 ```
 docker compose up -d web     # then http://localhost:8000/
