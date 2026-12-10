@@ -109,6 +109,18 @@ three of 19 reported comets earlier (Wage's of 2026-10-29 by 45 min, two
 others by 30 and 12 min); on CCOR-2 the same added 0.25 pages a day, all
 at one spot (about 1600,1600) that CCOR-1 doesn't see, for one comet an
 hour earlier, so it's left off there.
+--short N:T runs the full search a second time, over N-frame windows at
+threshold T, its candidates ("found_by": "short") added to the first
+pass's, less any within SHORT_SEP_PX of one, and linked, vetted and paged
+as they are. A bright comet is at the per-frame clip in every frame from
+the one it comes in on, and --n frames of it are two hours on CCOR: the
+comet of 2026-10-23 on CCOR-1 was alerted at 11:00 where its own orbit
+stacks to 6 by 08:30 (scripts/oracle-depth.py). Replayed over CCOR-1's
+2026-08-01..10-06 (the n4 and n8 runs, scripts/window-compare.py), 4:7.0
+beside 8 frames at 6.0 caught 46 of 51 reported Kreutz comets where 8
+frames alone caught 44, 14 of them earlier (by 1.8 h to 15 min, median
+0.8 h), for 3 more pages in 67 days, each a 10-sigma track moving as
+the lane does; at 4:6.0 it adds 25 pages.
 --render makes a confirmed object's cutouts and pictures (render.py,
 style.py) in the background under data/render/<alert name>/, and again
 again while the object is still in view (render_every: every
@@ -160,6 +172,7 @@ POLL_S = 120
 # little later rather than missed. The archive search keeps search.SPEED_MIN
 # and leans on persist.py instead.
 LIVE_SPEED_MIN = 2.0
+SHORT_SEP_PX = 12  # a --short candidate this near one of the first pass's is the same object
 LIVE = DATA / f"live{INSTRUMENT.tag}"
 PRUNE_EVERY = timedelta(hours=1)
 
@@ -756,7 +769,7 @@ def sunward(c, sun_xy):
 
 
 def orbit_long(s):
-    """--orbit-long's N:T, as (frames, threshold)."""
+    """--orbit-long's and --short's N:T, as (frames, threshold)."""
     n, _, thr = s.partition(":")
     try:
         n, thr = int(n), float(thr)
@@ -1602,6 +1615,8 @@ def main():
                     help="also run the orbit-constrained search (orbitsearch.py) at threshold T")
     ap.add_argument("--orbit-long", type=orbit_long, metavar="N:T",
                     help="also run the orbit search over N-frame windows at threshold T (e.g. 16:7.0)")
+    ap.add_argument("--short", type=orbit_long, metavar="N:T",
+                    help="also run the full search over N-frame windows at threshold T (e.g. 4:7.0)")
     ap.add_argument("--orbit-pages", action="store_true",
                     help="page tracks found only by the orbit search at the candidate stage too")
     ap.add_argument("--render", action="store_true",
@@ -1718,6 +1733,16 @@ def main():
                     print(f"status error: {e2}", file=sys.stderr)
                 continue
             cands = cfar(cands, args.threshold, t)
+            if args.short:
+                try:
+                    extra = [dict(asdict(c), found_by="short")
+                             for c in search(seq, last, *args.short)
+                             if consistent(c.per_frame) and np.hypot(c.vx, c.vy) >= LIVE_SPEED_MIN]
+                except (ValueError, OSError):  # a gap or an unreadable frame within the short window
+                    extra = []
+                extra = cfar(extra, args.short[1], t, f"n{args.short[0]} ")
+                cands += [c for c in extra
+                          if all(np.hypot(c["x"] - o["x"], c["y"] - o["y"]) > SHORT_SEP_PX for o in cands)]
             passes = [(args.n, args.orbit_threshold, "orbit ")] if args.orbit_threshold is not None else []
             if args.orbit_long:
                 passes.append((*args.orbit_long, f"orbit{args.orbit_long[0]} "))
