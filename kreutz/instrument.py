@@ -96,6 +96,30 @@ class Instrument:
     # way. CCOR-1 gained no comet and paged five to seven more false
     # alerts, so it keeps the heading.
     page_flow_px: float = None
+    # Whether the search sector (when angle_center is None) is where the
+    # Kreutz family's orbits lie on the day (lane.orbit_samples) instead
+    # of where past comets were (the season's samples, lane.sample_sector).
+    # The lane swings round the Sun through the year, and the season's
+    # samples are a few comets from either side of the date: their sector
+    # is one cluster's, and jumps from one to the next. CCOR-1's stood at
+    # -61 +-22 deg until 2026-12-07 and at -128 +-29 from the 8th (last
+    # December's comets), while the orbits ran -92..-66 on the 1st and
+    # -110..-85 on the 10th. The orbits' range and 15 deg take in every
+    # Kreutz report with frames on disk (CCOR-1 58 of 58 since 2026-08,
+    # CCOR-2 37 of 37; scripts/orbit-lane-check.py). LASCO keeps its
+    # samples: C2's reports lie over 20 deg outside the family's range one
+    # time in seven and C3's one in fourteen, and two years of them make a
+    # sector +-42..47 deg wide that the swing stays inside. The lane's flow field, which the
+    # off-lane veto and the page gates read, stays the samples' everywhere:
+    # along the orbits' lane of 2026-12-10 it's at most 26 deg off on
+    # CCOR-1 and 15 on CCOR-2 (the veto is at 45), and replayed over
+    # CCOR-2's alerts since 2026-10-20 a flow field made from the orbits
+    # pages 34 of 63 false alerts where the samples' pages 27, with all 30
+    # comets either way: what the orbit search finds moves along an orbit.
+    orbit_sector: bool = False
+    # Arcsec per px of a frame held solar north up about sun_xy (LASCO
+    # level 0.5 after lasco.load); None where each frame has a WCS (CCOR).
+    arcsec_px: float = None
 
     @property
     def cadence(self):
@@ -175,7 +199,7 @@ INSTRUMENTS = {
                         # middle (2026-11-11: 68th percentile of |significance| 0.97
                         # in rows 10-60 and 0.95 in the middle), and in November the
                         # lane enters across that edge.
-                        4.0, 12, season_days=15, edge_px=18),
+                        4.0, 12, season_days=15, edge_px=18, orbit_sector=True),
     # The feed carries CCOR-2 at level 1A only, and NCEI's archive prefix
     # (SWFO/SWFO-L1/CCOR-2/) is empty as of 2026-10-20; the feed's ~30
     # days of frames are the only source. Outside the magnetosphere at L1
@@ -217,7 +241,7 @@ INSTRUMENTS = {
                         # Holdren's CCOR-2 comet of 2026-11-11 21:15 came in 23 px from
                         # the bottom edge and our search, keeping 30 px clear, had too
                         # few frames of it in any window until long after his alert.
-                        20, season_days=30, edge_px=18, page_flow_px=200.0),
+                        20, season_days=30, edge_px=18, page_flow_px=200.0, orbit_sector=True),
     # sun_xy is CRPIX, which the level 0.5 headers hold fixed and which
     # lasco.load rotates about. Measured on the 2024-01..2026-10 Kreutz
     # reports (less those their reporter retracted within a day): C2's 479
@@ -230,13 +254,13 @@ INSTRUMENTS = {
                      "https://umbra.nascom.nasa.gov/pub/lasco_level05/", True, False,
                      200, 700, None, None, (510.2, 516.5), False, None, 8, 4.0, 12,
                      source="lasco", cadence_min=12, shape=(1024, 1024), speed_max=24.0, star_min_r=_STAR_MIN_R["c2"],
-                     page_lane_px=40.0, **_LASCO),
+                     page_lane_px=40.0, arcsec_px=11.9, **_LASCO),
     "c3": Instrument("c3", "C3", "LASCO C3", "05",
                      "https://umbra.nascom.nasa.gov/pub/lasco/lastimage/level_05/",
                      "https://umbra.nascom.nasa.gov/pub/lasco_level05/", True, False,
                      120, 560, None, None, (518.2, 490.5), False, None, 8, 1.0, 48,
                      source="lasco", cadence_min=12, shape=(1024, 1024), star_min_r=_STAR_MIN_R["c3"],
-                     page_flow_px=200.0, **_LASCO),
+                     page_flow_px=200.0, arcsec_px=56.0, **_LASCO),
 }
 
 _name = os.environ.get("KREUTZ_INSTRUMENT", "ccor1").lower()

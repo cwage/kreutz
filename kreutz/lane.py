@@ -20,7 +20,7 @@ The band searched is everywhere within BAND_PX of a sample.
 import json
 import sys
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import numpy as np
 from scipy.ndimage import binary_dilation, maximum_filter
@@ -138,6 +138,78 @@ def season_samples(samples, when):
         days *= 2
 
 
+# The lane from the group's orbit instead of from past comets: every orbit
+# of the family (orbitsearch.family), at every time before perihelion
+# ORBIT_TAU apart that puts the comet in the search annulus on the day.
+ORBIT_TAU = np.arange(2.0, 96.01, 0.5) / 24  # days before perihelion
+ORBIT_FRAME_DAYS = 3  # a CCOR frame this near the date gives its WCS (the roll turns under a degree a day)
+_ORBIT = {}
+
+
+def _sky_to_report(when):
+    """A function taking helioprojective (tx, ty) arrays in degrees to
+    report (x, y) on `when`: LASCO through its Sun centre and plate scale
+    (its frames are held solar north up), CCOR through the WCS of the frame
+    on disk nearest `when`; None without one within ORBIT_FRAME_DAYS."""
+    if INSTRUMENT.arcsec_px:
+        sx, sy = INSTRUMENT.sun_xy
+        k = 3600.0 / INSTRUMENT.arcsec_px
+        return lambda tx, ty: (sx + tx * k, sy - ty * k)
+    from .orbitsearch import _wcs  # (orbitsearch imports search, as this module does)
+    best = None
+    for off in range(-ORBIT_FRAME_DAYS, ORBIT_FRAME_DAYS + 1):
+        d = when + timedelta(days=off)
+        for p in (INSTRUMENT.frames_dir / f"{d:%Y/%m/%d}").glob(INSTRUMENT.glob()):
+            m = INSTRUMENT.name_re.search(p.name)
+            if not m:
+                continue
+            gap = abs(datetime.strptime(m.group(1), "%Y%m%dT%H%M%S") - when)
+            if best is None or gap < best[0]:
+                best = (gap, p)
+    if best is None or best[0] > timedelta(days=ORBIT_FRAME_DAYS):
+        return None
+    w, H, _ = _wcs(best[1])
+
+    def to_report(tx, ty):
+        col, row = w.wcs_world2pix(tx, ty, 0)
+        return col, H - 1 - row
+    return to_report
+
+
+def orbit_samples(when):
+    """Lane samples [x, y, vx, vy, 0, time] for `when` from the Kreutz
+    family's orbits as the instrument sees them that day, inside the
+    search annulus and the frame; [] without the frame a CCOR needs
+    (_sky_to_report). The lane swings round the Sun through the year, in
+    CCOR-1 some 20 deg in the first ten days of December, and samples
+    pooled from the weeks either side of a date lie where it was and
+    where it will be (season_sector)."""
+    key = (when.date(), when.hour)
+    if key not in _ORBIT:
+        from . import orbit
+        from .orbitsearch import _sky, family
+        to_report = _sky_to_report(when)
+        out = []
+        if to_report is not None:
+            obs = orbit.observer([when], "earth" if INSTRUMENT.key == "ccor1" else "l1")[0]
+            step = INSTRUMENT.cadence / timedelta(days=1)
+            sx, sy = INSTRUMENT.sun_xy
+            H, W = INSTRUMENT.shape
+            edge = INSTRUMENT.edge_px
+            for e in family():
+                x0, y0 = to_report(*_sky(e, -ORBIT_TAU, obs))
+                x1, y1 = to_report(*_sky(e, -ORBIT_TAU + step, obs))
+                r = np.hypot(x0 - sx, y0 - sy)
+                ok = ((r >= INSTRUMENT.r_min) & (r <= INSTRUMENT.r_max) & (x0 >= edge) & (x0 < W - edge)
+                      & (y0 >= edge) & (y0 < H - edge))
+                out += [[float(a), float(b), float(c - a), float(d - b), 0.0, when.isoformat()]
+                        for a, b, c, d in zip(x0[ok], y0[ok], x1[ok], y1[ok])]
+        if len(_ORBIT) > 16:
+            _ORBIT.clear()
+        _ORBIT[key] = out
+    return _ORBIT[key]
+
+
 # The search sector of an instrument that takes it from the lane: the
 # samples' position angles about the Sun within SECTOR_CORE of their
 # median (some reports are of other things: in C3 in October a tenth of
@@ -147,10 +219,10 @@ SECTOR_CORE = 45.0
 SECTOR_MARGIN = 15.0
 
 
-def season_sector(when, sun_xy):
+def sample_sector(when, sun_xy):
     """(center, half-width) in degrees counterclockwise from straight right
-    of the Sun, for search._roi, from the season's lane samples around
-    `when`; None without samples (search the whole annulus)."""
+    of the Sun from the season's lane samples around `when`; None without
+    samples."""
     try:
         S = np.array([s[:2] for s in season_samples(lane_samples(when), when)], dtype=float)
     except FileNotFoundError:
@@ -164,6 +236,28 @@ def season_sector(when, sun_xy):
     lo, hi = np.percentile(dev[np.abs(dev) <= SECTOR_CORE], [2, 98])
     mid = center + (lo + hi) / 2
     return float(mid), float((hi - lo) / 2 + SECTOR_MARGIN)
+
+
+def _span(ang):
+    """(lo, hi) of angles (deg, array) about their circular mean."""
+    c = np.degrees(np.arctan2(np.sin(np.radians(ang)).mean(), np.cos(np.radians(ang)).mean()))
+    dev = (ang - c + 180) % 360 - 180
+    return float(c + dev.min()), float(c + dev.max())
+
+
+def season_sector(when, sun_xy):
+    """(center, half-width) in degrees counterclockwise from straight right
+    of the Sun, for search._roi; None with nothing to make one from (search
+    the whole annulus). For an instrument with orbit_sector it's where the
+    family's orbits lie on the day (orbit_samples), widened by
+    SECTOR_MARGIN; else, or without the frame that needs, the season's
+    samples' (sample_sector)."""
+    S = orbit_samples(when) if INSTRUMENT.orbit_sector else []
+    if not S:
+        return sample_sector(when, sun_xy)
+    A = np.array([s[:2] for s in S])
+    lo, hi = _span(np.degrees(np.arctan2(-(A[:, 1] - sun_xy[1]), A[:, 0] - sun_xy[0])))
+    return (lo + hi) / 2, (hi - lo) / 2 + SECTOR_MARGIN
 
 
 def build_field(shape, samples=None, when=None):
