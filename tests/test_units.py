@@ -2234,3 +2234,58 @@ def test_status_finds_this_cameras_old_report_by_sky(monkeypatch):
     assert m["id"] == "report_jr_20261111100935" and m["how"] == "position"
     monkeypatch.setattr(live, "sky_agrees", lambda o, tr: False)
     assert live.matched_report(track, [ruan], held=True) is None
+
+
+def _comet_log():
+    def rec(kind, name=None, t="10:45", **extra):
+        r = {"kind": kind, "decided_utc": f"2026-10-16T{t}:00", "first": "2026-10-16T10:00:25",
+             "last": "2026-10-16T10:30:25", "x": 1470.0, "y": 1188.0, "vx": -15.0, "vy": -6.0}
+        if name:
+            r["alert"] = f"/data/live/alerts/{name}.json"
+        return dict(r, **extra)
+    by_position = {"reporter": "X", "id": "report_xx_20261016100000", "telescope": "CCOR1", "how": "position"}
+    by_time = {"reporter": "Y", "id": "report_yy_20261016090000", "telescope": "C3", "how": "time+lane"}
+    return [
+        rec("star"),
+        rec("alert", "faded"), rec("faded", "faded", "11:45"),
+        rec("alert", "held"), rec("confirmed", "held", "11:00", frames=5),
+        rec("ended", "held", "14:00", frames=14, where="edge", last="2026-10-16T13:15:25"),
+        rec("reported", "theirs", known=by_position), rec("faded", "theirs", "11:45"),
+        rec("reported", "guess", known=by_time), rec("faded", "guess", "11:45"),
+        rec("alert", "glare"), rec("confirmed", "glare", "11:00", frames=5), rec("rejected", "glare", "11:15"),
+        rec("reported", "old", report="Z report_zz_20261016080000 (CCOR1)", how="orbit"), rec("faded", "old", "11:45"),
+    ]
+
+
+def test_comets_are_the_confirmed_and_the_matched_by_place():
+    from kreutz import comets
+    by = comets.by_alert(_comet_log())
+    # a blip that faded, one matched to a report only by time, and one the
+    # follow-up took back are not; a veto has no alert at all
+    assert [n for n, h in by.items() if comets.is_comet(h)] == ["held", "theirs", "old"]
+    assert comets.known_of(by["old"]) == {"reporter": "Z", "id": "report_zz_20261016080000",
+                                          "telescope": "CCOR1", "how": "orbit"}
+    assert comets.known_of(by["faded"]) is None
+
+
+def test_comet_record_covers_the_passage_and_names_the_report():
+    from kreutz import comets
+    by = comets.by_alert(_comet_log())
+    c = comets.record("held", by["held"], files={"alert": {"decided_utc": "2026-10-16T10:44:00", "stack": {"z": 9.5}},
+                                                 "confirmed": None})
+    assert (c["first"], c["last"], c["frames"]) == ("2026-10-16T10:00:25", "2026-10-16T13:15:25", 14)
+    assert (c["kind"], c["where"], c["report"], c["z"]) == ("ended", "edge", None, 9.5)
+    assert [h["kind"] for h in c["history"]] == ["alert", "confirmed", "ended"]
+    assert (c["found_utc"], c["confirmed_utc"]) == ("2026-10-16T10:44:00", "2026-10-16T11:00:00")
+    assert c["gif"] == "alerts/held.gif" and c["pictures"] is None
+    # the report: what the log kept, filled in from the reports on disk, with
+    # its page; and the comet's first find here, which may be an earlier alert
+    posted = {"id": "report_xx_20261016100000", "reporter": "X", "posted_utc": "2026-10-16T15:00:00Z",
+              "kind": "Potential Comet", "group": "Kreutz", "telescope": "CCOR1"}
+    c = comets.record("theirs", by["theirs"], firsts={posted["id"]: ("2026-10-16T09:30:00", None)},
+                      reports={posted["id"]: posted})
+    assert c["report"]["posted_utc"] == "2026-10-16T15:00:00Z" and c["report"]["how"] == "position"
+    assert c["report"]["url"] == reports.report_url(posted["id"])
+    assert (c["found_utc"], c["first_found_utc"], c["first_confirmed_utc"]) == \
+        ("2026-10-16T10:45:00", "2026-10-16T09:30:00", None)
+
