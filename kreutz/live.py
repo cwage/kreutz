@@ -489,7 +489,7 @@ def who(known):
 OTHER_R_SLOP = 2.0
 OTHER_R_RATE = 0.8
 OTHER_PA_SLOP = 12.0
-ARCSEC_PX = {"C2": 11.9, "C3": 56.0}  # LASCO level 0.5 (lasco.py; CCOR has a WCS per frame)
+ARCSEC_PX = {i.telescope: i.arcsec_px for i in INSTRUMENTS.values() if i.arcsec_px}  # LASCO (CCOR has a WCS per frame)
 RSUN_ARCSEC = 960.0
 
 

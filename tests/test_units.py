@@ -2041,7 +2041,7 @@ def test_lane_samples_topped_up_from_reports_and_sector_follows(monkeypatch, tmp
     ring = [[sun[0] + 800 * np.cos(np.radians(a)), sun[1] - 800 * np.sin(np.radians(a)), -4.0, -4.0, 0, "2026-11-01T00:00:00"]
             for a in np.linspace(-70, -50, 41)]
     f.write_text(json.dumps(ring))
-    center, half = lane.season_sector(datetime(2026, 11, 9), sun)
+    center, half = lane.sample_sector(datetime(2026, 11, 9), sun)
     assert center == pytest.approx(-60, abs=1.0) and half == pytest.approx(10 + lane.SECTOR_MARGIN, abs=1.5)
 
 
