@@ -200,66 +200,142 @@ def swpc_canvas_to_report(t, x, y):
     return float(col), float(h["NAXIS2"] - 1 - row)
 
 
-# Some reporters measure LASCO on the level 0.5 frame as it comes, rolled
-# by SOHO's CROTA1, where everyone else (and lasco.load) has it turned
-# solar north up. Their points are ours turned by the roll about the Sun:
-# Fields' three C2 comets of 2026-10-24/25, -4.62 to -4.76 deg against a
-# CROTA1 of -4.77, and turned back they lie 0.8-1.4 px (median) from our
-# tracks, where they had read ~45 px off; Ujfalussy's C2 comet of
-# 2026-11-03, turned back, 0-5 px from our confirmed track where it read
-# ~45 px off (an audit MISS of a comet we had); Banach's C2 comet of the
-# same day, turned back, on our alert's track to 1 px at 19:24. Converting
-# needs a frame near the report time for its roll; without one the point
-# is skipped. Lecci's C2 report of 2026-11-08 (the C3 comet we reported
-# that day, entering C2): his first point turned back by the frame's
-# -5.81 deg lies 5 px from our C3 track carried into C2, where it read
-# 56 px off.
-LASCO_ROLLED_REPORTERS = {"Chuck Fields", "Kristof Ujfalussy", "Eryk Banach", "Vito Lecci"}
-# Reporters seen measuring on the rolled frame only from a date: before it
-# their points agree with the north-up reporters' (the roll was near zero),
-# and converting them would need frames the archive doesn't have, so the
-# lane samples would lose them. Ruan: his C3 report of 2026-11-11 stacks to
-# z 3.0 in our maps turned by the roll and 0.2 as reported, his C2 report of
-# 11-02 to 4.4 and 1.0; over 2024-25 his position angles match the north-up
-# reporters' on the same comets (median -0.1 deg, 46 pairs).
-LASCO_ROLLED_SINCE = {"Jiangao Ruan": "2026-10-01"}
+# Sungrazer's LASCO positions are measured on the picture as SOHO shows
+# it: the spacecraft holds ecliptic north up (it flips by 180 degrees
+# every few months, and the pictures have the flip taken out), so solar
+# north stands up to 7.25 degrees off the vertical through the year, and
+# lasco.load turns every frame by the whole of CROTA1 to put it upright.
+# A reported point is ours turned about the Sun by CROTA1 less the
+# nearest multiple of 180: -4.6 deg in late October 2026, -6.75 on
+# 12-10, 50-60 px at the edge of C2. Seen three ways
+# (scripts/roll-check.py): of the 2026-10-24..12-10 C2 reports that lie
+# along a track of ours moving the same way, all 16 of the other
+# reporters' (seven of them) are 31-55 px off it as given and 1-7 px
+# converted, and our own 1 px off as given (C3: our own, 3 px); C3's
+# Kreutz reports of 2024-26 lie 14-35 px from the Kreutz family's orbits
+# projected for their day as given and 1-5 px converted (medians of six
+# half-years, 676 reports; C2's 12-29 px and 7-27, the turn that fits
+# best changing sign with the roll's each half-year); and our 11
+# confirmed C2 comets head 6.6 deg (mean) off the flow of a lane made
+# from earlier years' reports as given, 4.0 with them turned. This was
+# first taken for the habit of a few reporters, listed by name, and
+# their points were turned by all of CROTA1 from a frame's header:
+# after the flip of 2026-11-23 that put them on the far side of the
+# Sun, and no C2 comet was matched to a report from then to 12-10
+# (the comets of 11-15 and 11-26, NEW USER's and Boonplod's, stood as
+# unreported, and Yang's of 12-10 was paged as one). The lanes of C2 and
+# C3 (lane-samples-c2.json, -c3.json) were made from the reports as
+# given and are remade converted; the page gates replayed over the
+# watchers' alerts (scripts/flow-gate-check.py) keep the same comets
+# either way and the faded alerts to within four of 63 and 73.
+#
+# The roll needs no frame: CROTA1 less its flips is LASCO_ROLL_OFFSET
+# less the position angle of the Sun's axis from ecliptic north, to 0.02
+# deg over 2026-10-24..12-10 on both cameras (C2 +0.48..+0.50, C3
+# -0.23..-0.25), so the reports of the years with no frames on disk
+# convert too.
+LASCO_ROLL_OFFSET = {"C2": 0.49, "C3": -0.24}
+SOLAR_INCLINATION = 7.25  # deg, the Sun's equator to the ecliptic
+SOLAR_NODE = 75.76        # deg, its ascending node at J2000, +1.397 deg a century
+# Reporters whose LASCO points are in our north-up frame: our own, read
+# off the watcher's report lines.
+LASCO_NORTH_UP_REPORTERS = {"Chris Wage"}
 
 
 def measures_rolled(r):
-    """Did this LASCO report's reporter measure on the rolled level 0.5 frame?"""
-    who = r.get("reporter")
-    return who in LASCO_ROLLED_REPORTERS or (who in LASCO_ROLLED_SINCE
-                                             and r.get("posted_utc", "") >= LASCO_ROLLED_SINCE[who])
-ROLL_NEAR = timedelta(hours=1)
-_ROLL = {}
+    """Was this LASCO report measured on the picture as SOHO shows it
+    (everyone's but our own)?"""
+    return r.get("reporter") not in LASCO_NORTH_UP_REPORTERS
 
 
-def _roll_at(t):
-    """(CROTA1, Sun x, Sun y in report coords) from the frame nearest t
-    within ROLL_NEAR, or None."""
-    from .frames import frame_paths, frame_time
-    paths = frame_paths(t - ROLL_NEAR, t + ROLL_NEAR)
-    if not paths:
-        return None
-    path = min(paths, key=lambda p: abs(frame_time(p) - t))
-    if path not in _ROLL:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            h = fits.getheader(path, 0)
-        _ROLL[path] = (h["CROTA1"], h["CRPIX1"] - 1, h["NAXIS2"] - 1 - (h["CRPIX2"] - 1))
-    return _ROLL[path]
+def solar_north_from_ecliptic(t):
+    """Position angle in degrees, anticlockwise on the sky, of the Sun's
+    north pole from ecliptic north at datetime t, seen from near Earth."""
+    d = (t - datetime(2000, 1, 1, 12)).total_seconds() / 86400
+    g = np.radians(357.528 + 0.9856003 * d)
+    lon = 280.460 + 0.9856474 * d + 1.915 * np.sin(g) + 0.020 * np.sin(2 * g)  # the Sun's ecliptic longitude
+    node = SOLAR_NODE + 1.397 * d / 36525
+    return float(np.degrees(np.arctan(-np.tan(np.radians(SOLAR_INCLINATION)) * np.cos(np.radians(lon - node)))))
 
 
-def lasco_rolled_to_report(t, x, y):
-    """A point measured on the rolled level 0.5 LASCO frame at time t ->
-    report coordinates in our north-up frame, or None without a frame."""
-    roll = _roll_at(t)
-    if roll is None:
-        return None
-    crota, sx, sy = roll
-    th = np.radians(-crota)
-    dx, dy = x - sx, y - sy
+def lasco_roll(t, telescope=None):
+    """CROTA1 at datetime t less the nearest multiple of 180, in degrees:
+    how far the picture as SOHO shows it is turned from solar north up."""
+    return LASCO_ROLL_OFFSET[telescope or INSTRUMENT.telescope] - solar_north_from_ecliptic(t)
+
+
+# While SOHO is upside down the picture shown is the frame turned half
+# round about its own middle, not about the Sun, which isn't at the
+# middle: a reported point is then also off by twice the Sun's distance
+# from the middle, (-2.6, +10.0) px on C2 and (+13.4, -42.0) on C3.
+# Yang's C2 point of 2026-12-10 13:36, (170, 931), lies 11 px from our
+# track turned by the roll alone and 1 px with this; Boonplod's of
+# 2026-11-26, 10 px and 2. Which way up SOHO is comes from a frame's
+# header where one is on disk within FLIP_NEAR of the time, and from
+# SOHO_FLIPS otherwise (scripts/soho-flips.py reads it out of NASA's
+# archive: the days from which it alternates, the first of them the
+# first day looked at, SOHO upside down already).
+SOHO_FLIPS = ("2023-12-25", "2024-03-19", "2024-06-18", "2024-09-17", "2024-12-13", "2025-03-11", "2025-06-06", "2025-09-09",
+              "2025-12-03", "2026-02-28", "2026-05-28", "2026-08-28", "2026-11-23T12:00")
+FLIP_NEAR = timedelta(days=2)
+_FLIP = {}
+
+
+def soho_flipped(t, inst=None):
+    """Was SOHO upside down at datetime t?"""
+    inst = inst or INSTRUMENT
+    key = (inst.key, t.date())
+    if key not in _FLIP:
+        _FLIP[key] = None
+        best = None
+        for d in (t - timedelta(days=1), t, t + timedelta(days=1)):
+            for p in (inst.frames_dir / f"{d:%Y/%m/%d}").glob("*.fts"):
+                try:
+                    dt = abs(datetime.strptime(p.name.split("_")[2], "%Y%m%dT%H%M%S") - t)
+                except (IndexError, ValueError):
+                    continue
+                if dt <= FLIP_NEAR and (best is None or dt < best[0]):
+                    best = (dt, p)
+        if best is not None:
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    _FLIP[key] = bool(abs(fits.getheader(best[1], 0)["CROTA1"]) > 90)
+            except (OSError, KeyError):
+                pass
+    if _FLIP[key] is not None:
+        return _FLIP[key]
+    return sum(t >= datetime.fromisoformat(f) for f in SOHO_FLIPS) % 2 == 1
+
+
+def _flip_shift(t, inst):
+    """What to add to a point on the picture SOHO shows to undo the half
+    turn about the frame's middle (nothing while SOHO is upright)."""
+    if not soho_flipped(t, inst):
+        return 0.0, 0.0
+    return 2 * inst.sun_xy[0] - (inst.shape[1] - 1), 2 * inst.sun_xy[1] - (inst.shape[0] - 1)
+
+
+def lasco_rolled_to_report(t, x, y, inst=None):
+    """A point measured on the LASCO picture as SOHO shows it at time t ->
+    report coordinates in our north-up frame (`inst`'s: ours by default)."""
+    inst = inst or INSTRUMENT
+    sx, sy = inst.sun_xy
+    fx, fy = _flip_shift(t, inst)
+    th = np.radians(-lasco_roll(t, inst.telescope))
+    dx, dy = x + fx - sx, y + fy - sy
     return float(sx + dx * np.cos(th) - dy * np.sin(th)), float(sy + dx * np.sin(th) + dy * np.cos(th))
+
+
+def report_to_lasco_rolled(t, x, y, inst=None):
+    """The other way: our north-up report coordinates -> the point on the
+    picture as SOHO shows it."""
+    inst = inst or INSTRUMENT
+    sx, sy = inst.sun_xy
+    fx, fy = _flip_shift(t, inst)
+    th = np.radians(lasco_roll(t, inst.telescope))
+    dx, dy = x - sx, y - sy
+    return float(sx + dx * np.cos(th) - dy * np.sin(th) - fx), float(sy + dx * np.sin(th) + dy * np.cos(th) - fy)
 
 
 def report_points(reports, day, inst=None):
@@ -286,10 +362,7 @@ def report_points(reports, day, inst=None):
                     continue
                 x, y = xy
             elif INSTRUMENT.source == "lasco" and inst is INSTRUMENT and measures_rolled(r):
-                xy = lasco_rolled_to_report(t, x, y)
-                if xy is None:
-                    continue
-                x, y = xy
+                x, y = lasco_rolled_to_report(t, x, y)
             pts.append((t, x, y))
         if pts and any(abs((t.date() - day).days) <= 1 for t, _, _ in pts):
             out.append((r, pts, posted))
