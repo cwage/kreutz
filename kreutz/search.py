@@ -95,7 +95,8 @@ def velocity_grid(star_v):
 
 def _roi(seq: Sequence, off_lane=False):
     """Bounding box (rows, cols) of the search region, and a mask over it:
-    the annulus within the sector, or with off_lane the rest of the annulus."""
+    the annulus within the sector, or with off_lane the rest of the annulus
+    (all of it where INSTRUMENT.off_lane_whole)."""
     sr, sc = seq.sun_rc()
     H, W = seq.shape
     rows = np.arange(H)
@@ -111,7 +112,10 @@ def _roi(seq: Sequence, off_lane=False):
         from .lane import season_sector  # (lane imports this module)
         center, half = season_sector(seq.times[-1], (sx, sy)) or (0.0, 180.0)
     off = (ang - center + 180) % 360 - 180
-    m = (r >= R_MIN) & (r <= R_MAX) & ((np.abs(off) > half) if off_lane else (np.abs(off) <= half))
+    if off_lane:
+        m = (r >= R_MIN) & (r <= R_MAX) & (True if INSTRUMENT.off_lane_whole else np.abs(off) > half)
+    else:
+        m = (r >= R_MIN) & (r <= R_MAX) & (np.abs(off) <= half)
     m &= (rr >= EDGE_PX) & (rr < H - EDGE_PX) & (cc >= EDGE_PX) & (cc < W - EDGE_PX)
     rs, cs = np.nonzero(m)
     box = (slice(rs.min(), rs.max() + 1), slice(cs.min(), cs.max() + 1))

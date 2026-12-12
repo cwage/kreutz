@@ -28,6 +28,10 @@ def test_off_lane_region_is_the_rest_of_the_annulus(monkeypatch):
     # straight left of the Sun is off the lane, lower right is on it
     assert rest[960, 1005 - 600] and not lane[960, 1005 - 600]
     assert lane[960 - 520, 1005 + 300] and not rest[960 - 520, 1005 + 300]  # rows count up: below the Sun in the image
+    # where the instrument says so (LASCO), the off-lane pass takes in the sector too
+    monkeypatch.setattr(type(search.INSTRUMENT), "off_lane_whole", property(lambda self: True))
+    whole = full(True)
+    assert (whole == (lane | rest)).all() and whole[960 - 520, 1005 + 300] and whole[960, 1005 - 600]
 
 
 def test_planets_are_where_the_ephemeris_puts_them():
@@ -72,3 +76,15 @@ def test_follow_up_holds_an_off_lane_track_to_no_lane():
     pts = [(t0 + k * live.FRAME, 1600 + 4.0 * k, 1150 + 3.0 * k, 5.0) for k in range(6)]
     assert "off the lane flow" in live.unlikely(pts, field, 1920)
     assert live.unlikely(pts, live.lane_for({"found_by": "off-lane"}, field), 1920) is None
+
+
+def test_a_sector_track_off_the_flow_goes_on_as_an_off_lane_track():
+    # Yang's Meyer comet of 2026-11-07 on C2: found in the Kreutz sector moving
+    # (+2.5,-14.0) where the lane runs (-9.3,-9.4), and dropped for it at three windows
+    lane = [{"x": 879.0, "y": 888.0, "found_by": None}, {"x": 882.0, "y": 874.0}, {"x": 885.0, "y": 858.0}]
+    assert not live.off_lane_track(lane)
+    lane[-1]["off_flow"] = "55 deg off the lane flow"  # what the watcher notes at --link windows with --off-lane on
+    assert live.off_lane_track(lane)
+    assert live.off_lane_track(lane + [{"x": 888.0, "y": 844.0}, {"x": 890.0, "y": 830.0}])  # and stays one as it grows
+    assert live.off_lane_track([{"found_by": "off-lane"}, {"found_by": "off-lane"}])
+    assert not live.off_lane_track([{"found_by": "off-lane"}, {"found_by": None}])
