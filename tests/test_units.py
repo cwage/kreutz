@@ -2193,6 +2193,8 @@ def test_falling_in_and_rolled_since():
     assert evaluate.measures_rolled({"reporter": "Jiangao Ruan", "posted_utc": "2025-06-01T00:00:00Z"})
     assert evaluate.measures_rolled({"reporter": "Zesheng Yang", "posted_utc": "2026-11-11T00:00:00Z"})
     assert not evaluate.measures_rolled({"reporter": "Chris Wage", "posted_utc": "2026-11-22T22:31:00Z"})
+    # ... until the lines were turned to that picture too
+    assert evaluate.measures_rolled({"reporter": "Chris Wage", "posted_utc": "2026-12-13T08:00:00Z"})
 
 
 def test_a_real_stack_lifts_the_orbit_hold_at_the_alert():
@@ -2319,3 +2321,18 @@ def test_comet_record_covers_the_passage_and_names_the_report():
     assert (c["found_utc"], c["first_found_utc"], c["first_confirmed_utc"]) == \
         ("2026-10-16T10:45:00", "2026-10-16T09:30:00", None)
 
+
+
+def test_our_own_report_lines_are_in_the_reporters_frame(monkeypatch, tmp_path):
+    t = datetime(2026, 12, 10, 13, 36)
+    # CCOR: the frame is the reporters' frame
+    assert evaluate.own_report_xy(t, 900.0, 1300.0) == (900.0, 1300.0)
+    # C2: our track's (120.3, 898.8) at 13:36 on 2026-12-10 is Yang's (170, 931) on the picture SOHO shows
+    monkeypatch.setattr(evaluate, "INSTRUMENT", INSTRUMENTS["c2"])
+    monkeypatch.setattr(type(INSTRUMENTS["c2"]), "frames_dir", property(lambda self: tmp_path))  # no frames: SOHO_FLIPS
+    monkeypatch.setattr(evaluate, "_FLIP", {})
+    x, y = evaluate.own_report_xy(t, 120.3, 898.8)
+    assert np.hypot(x - 170.0, y - 931.0) < 2.0
+    assert live.form_lines([{"time": "2026-12-10T13:36:00", "x": 120.3, "y": 898.8}]) == [f"1336 {x:.0f} {y:.0f}"]
+    pts = [(datetime(2026, 12, 10, 13, 36), 120.3, 898.8, 9.0)]
+    assert report.block(pts)[0] == [f"1336 {x:.0f} {y:.0f}"]

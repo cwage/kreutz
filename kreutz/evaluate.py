@@ -237,15 +237,19 @@ def swpc_canvas_to_report(t, x, y):
 LASCO_ROLL_OFFSET = {"C2": 0.49, "C3": -0.24}
 SOLAR_INCLINATION = 7.25  # deg, the Sun's equator to the ecliptic
 SOLAR_NODE = 75.76        # deg, its ascending node at J2000, +1.397 deg a century
-# Reporters whose LASCO points are in our north-up frame: our own, read
-# off the watcher's report lines.
-LASCO_NORTH_UP_REPORTERS = {"Chris Wage"}
+# Our own LASCO reports were read off the watcher's report lines, which
+# were in our north-up frame until the lines were turned to the picture as
+# SOHO shows it, like everyone's (own_report_xy): a report of ours posted
+# before then is matched as given, 1 px (C2, 2026-11-22) and 3 px (C3,
+# 11-08) from our tracks where it would read 52 and 31 px off converted.
+LASCO_NORTH_UP_UNTIL = {"Chris Wage": "2026-12-13T00:00:00Z"}
 
 
 def measures_rolled(r):
     """Was this LASCO report measured on the picture as SOHO shows it
-    (everyone's but our own)?"""
-    return r.get("reporter") not in LASCO_NORTH_UP_REPORTERS
+    (everyone's, and our own since LASCO_NORTH_UP_UNTIL)?"""
+    until = LASCO_NORTH_UP_UNTIL.get(r.get("reporter"))
+    return until is None or r.get("posted_utc", "") >= until
 
 
 def solar_north_from_ecliptic(t):
@@ -336,6 +340,12 @@ def report_to_lasco_rolled(t, x, y, inst=None):
     th = np.radians(lasco_roll(t, inst.telescope))
     dx, dy = x - sx, y - sy
     return float(sx + dx * np.cos(th) - dy * np.sin(th) - fx), float(sy + dx * np.sin(th) + dy * np.cos(th) - fy)
+
+
+def own_report_xy(t, x, y):
+    """A position of ours at datetime t as Sungrazer's form wants it: on
+    LASCO the point on the picture as SOHO shows it, elsewhere as it is."""
+    return report_to_lasco_rolled(t, x, y) if INSTRUMENT.source == "lasco" else (x, y)
 
 
 def report_points(reports, day, inst=None):
