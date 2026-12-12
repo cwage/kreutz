@@ -117,6 +117,15 @@ class Instrument:
     # pages 34 of 63 false alerts where the samples' pages 27, with all 30
     # comets either way: what the orbit search finds moves along an orbit.
     orbit_sector: bool = False
+    # search(off_lane=True) takes in the Kreutz sector too, not only the rest
+    # of the annulus: a comet of another group crosses the sector's edge, and
+    # its track broke there (Yang's Meyer comet of 2026-11-07 on C2: the best
+    # candidate in the field in the sector until 07:36, out of it from 07:48).
+    # What the lane's own pass has in a window is left to it (live.SHORT_SEP_PX).
+    # LASCO's frames are a quarter of CCOR's pixels: a replayed C2 window took
+    # about 27 s with the pass at eight frames against 14 s without. CCOR
+    # keeps the rest of the annulus only, as it was measured (live.OFF_LANE_LINK).
+    off_lane_whole: bool = False
     # Arcsec per px of a frame held solar north up about sun_xy (LASCO
     # level 0.5 after lasco.load); None where each frame has a WCS (CCOR).
     arcsec_px: float = None
@@ -174,7 +183,7 @@ class Instrument:
 # any one month (2024-2026 reports), and C2 follows. So the lane and the
 # search sector are the season's, from the samples within a month of the
 # date in any year (lane.season_samples).
-_LASCO = dict(edge_px=14, max_missing=2, season_days=15, line_like=False)
+_LASCO = dict(edge_px=14, max_missing=2, season_days=15, line_like=False, off_lane_whole=True)
 # Stars down to just outside the search's inner edge: CCOR's 350 px would
 # leave out most of C3's field (it ends ~540 px out). Bright stars leave
 # residue past CCOR's 4 px mask, which stacks into slow tracks drifting

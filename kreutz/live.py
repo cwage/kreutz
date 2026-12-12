@@ -128,7 +128,11 @@ anywhere and may be leaving. Its candidates ("found_by": "off-lane") are
 thinned by the CFAR rule on their own and linked with the rest; a track
 made of them alone alerts at OFF_LANE_LINK windows, isn't held to the
 lane's flow, is dropped beside a planet or when slow (see OFF_LANE_LINK),
-and isn't paged until the follow-up confirms it.
+and isn't paged until the follow-up confirms it. With it on, a track found
+in the sector that doesn't move as the lane does isn't dropped for that
+but goes on as an off-lane track, on the same rules; and on LASCO the pass
+takes in the sector as well (instrument.off_lane_whole), so a comet
+crossing the sector's edge keeps one track.
 --render makes a confirmed object's cutouts and pictures (render.py,
 style.py) in the background under data/render/<alert name>/, and again
 again while the object is still in view (render_every: every
@@ -191,6 +195,25 @@ SHORT_SEP_PX = 12  # a --short candidate this near one of the first pass's is th
 # the other 30 tracks, at 10 to 12 within 20 px of where the ephemeris puts
 # it, moving 1.4 px/frame where the search gave it 2.5, and of the rest,
 # short ones in the frame's corners, one lasted past four windows.
+#
+# C2 dropped the comets of other groups it found in the sector as off the
+# lane's flow: Yang's Meyer comet of 2026-11-07, the best candidate in the
+# field from 07:00, at three windows (an audit VETO). There four frames
+# don't carry a track over a masked frame (the comet's 9-10 fell to 6.3,
+# out of the ten candidates a window keeps), and eight do: searched whole
+# (annulus-run.py --n 8, annulus-lengths.py) the comets of 11-07, 12-01
+# and 12-09 hold 7 to 16 windows. The watcher's loop replayed with
+# --off-lane 8:7.0 (scripts/live-replay.py) over those days and 12-07, 73
+# hours, alerts off the lane four times, each time one of those comets
+# (11-07's at 08:36, confirmed 09:00 on 11 frames and followed 6.5 h, and
+# again leaving the field at 19:12; 12-09's at 16:48, faded before a
+# confirmation; 12-01's was lost to gaps in the feed and the comet of 12-07
+# never found), and not once on anything else; what else made long tracks
+# there went as lines in their own stacks, a dozen a day, or as slow. Over
+# two days with no such comet reported, 12-03 and 12-05, it
+# alerts off the lane on nothing; the 16 sector tracks it kept there as
+# off the flow all ended short of five windows. The lane's own alerts are
+# the live watcher's of those days and two more, neither confirmed.
 OFF_LANE_LINK = 5
 OFF_LANE_SPEED = 2.5
 PLANET_PX = 40
@@ -1128,6 +1151,13 @@ def followed(c, t, pending):
     return False
 
 
+def off_lane_track(ch):
+    """Is this chain of candidates an off-lane track: made of the off-lane
+    pass's candidates alone, or found in the sector and then seen not to
+    move as the lane does (its candidate of that window carries "off_flow")?"""
+    return all(k.get("found_by") == "off-lane" for k in ch) or any(k.get("off_flow") for k in ch)
+
+
 def lane_for(f, field):
     """The lane field a followed object's motion is held to: none for one
     found off the lane (--off-lane), which has no flow to run with. The
@@ -1777,6 +1807,9 @@ def main():
                              if consistent(c.per_frame) and np.hypot(c.vx, c.vy) >= LIVE_SPEED_MIN]
                 except (ValueError, OSError):  # a gap or an unreadable frame within its window
                     extra = []
+                # (where the pass takes in the sector too, what the lane's pass has already is the lane's)
+                extra = [c for c in extra
+                         if all(np.hypot(c["x"] - o["x"], c["y"] - o["y"]) > SHORT_SEP_PX for o in cands)]
                 cands += cfar(extra, args.off_lane[1], t, "off-lane ")  # its own disturbed windows, not the lane's
             passes = [(args.n, args.orbit_threshold, "orbit ")] if args.orbit_threshold is not None else []
             if args.orbit_long:
@@ -1825,7 +1858,7 @@ def main():
                 print(f"{t:%H:%M} follow-up error: {e}", file=sys.stderr)
             for ch in chains:
                 revived = revivable(ch[-1], t) if len(ch) == REVIVE else None
-                off_lane = all(k.get("found_by") == "off-lane" for k in ch)
+                off_lane = off_lane_track(ch)
                 if (len(ch) == (OFF_LANE_LINK if off_lane else args.link) and not is_known(ch[-1], t) or revived) \
                         and not followed(ch[-1], t, pending) \
                         and moves([dict(c, t=datetime.fromisoformat(c["time"])) for c in ch]):
@@ -1859,6 +1892,13 @@ def main():
                         why = None
                     else:
                         why = off_flow(field, c["x"], c["y"], m.vx, m.vy, seq.shape[0])
+                    if why and args.off_lane:
+                        # in the sector but not moving as the lane does: not a Kreutz
+                        # comet, and from here an off-lane track, on its rules
+                        c["off_flow"] = why
+                        print(f"{t:%H:%M} track at ({c['x']:.0f},{c['y']:.0f}) is {why}: "
+                              f"kept as an off-lane track, to alert at {OFF_LANE_LINK} windows", file=sys.stderr)
+                        continue
                     if why:
                         remember(c, f"auto: {why}")
                         log("off-lane", ch, now_utc, note=why)
