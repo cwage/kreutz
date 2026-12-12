@@ -24,6 +24,7 @@ from datetime import datetime
 
 import numpy as np
 
+from .evaluate import own_report_xy
 from .frames import BG_FRAMES, BG_SKIP, CADENCE, INSTRUMENT, STAR_FRAMES, Sequence, frame_paths
 from .render import follow
 from .vet import STATIONARY
@@ -114,9 +115,10 @@ def inliers(points):
 
 def block(points):
     """The report lines, plus a one-line verdict on straightness. A frame
-    off the line that inliers() leaves out isn't reported."""
+    off the line that inliers() leaves out isn't reported. The lines are in
+    the frame Sungrazer's reporters measure in (evaluate.own_report_xy)."""
     use, out = inliers(points)
-    lines = [f"{t:%H%M} {x:.0f} {y:.0f}" for t, x, y, _ in use]
+    lines = ["{:%H%M} {:.0f} {:.0f}".format(t, *own_report_xy(t, x, y)) for t, x, y, _ in use]
     note = ""
     if len(use) >= 3:
         note = f"straight-line residual {fit(use)[2]:.1f} px over {len(use)} frames"

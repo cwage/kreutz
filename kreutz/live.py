@@ -164,7 +164,7 @@ from PIL import Image
 from . import DATA, orbit, page
 from .instrument import CURRENT as INSTRUMENT, INSTRUMENTS
 from .evaluate import (CFAR_K, FRAME, LINK_DV, LINK_PX, lasco_rolled_to_report, link_miss, matches, measures_rolled, moves,
-                       other_kreutz,
+                       other_kreutz, own_report_xy,
                        report_points)
 from .lane import _sky_to_report, build_field, flow_at, in_lane, lane_px, off_flow
 from .reports import _fetch, parse, report_url
@@ -1082,7 +1082,11 @@ def page_for(paged, known, st):
 def form_lines(track):
     """A track's positions in Sungrazer's form layout, for a page before
     anything is measured frame by frame."""
-    return [f"{datetime.fromisoformat(c['time']):%H%M} {c['x']:.0f} {c['y']:.0f}" for c in track]
+    out = []
+    for c in track:
+        t = datetime.fromisoformat(c["time"])
+        out.append("{:%H%M} {:.0f} {:.0f}".format(t, *own_report_xy(t, c["x"], c["y"])))
+    return out
 
 
 def stack_summary(f):
