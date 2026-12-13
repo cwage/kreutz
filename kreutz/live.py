@@ -163,7 +163,7 @@ from PIL import Image
 
 from . import DATA, orbit, page
 from .instrument import CURRENT as INSTRUMENT, INSTRUMENTS
-from .evaluate import (CFAR_K, FRAME, LINK_DV, LINK_PX, lasco_rolled_to_report, link_miss, matches, measures_rolled, moves,
+from .evaluate import (CFAR_K, FRAME, LINK_DV, lasco_rolled_to_report, links, matches, measures_rolled, moves,
                        other_kreutz, own_report_xy,
                        report_points)
 from .lane import _sky_to_report, build_field, flow_at, in_lane, lane_px, off_flow
@@ -1838,8 +1838,7 @@ def main():
                 if not 1 <= round(steps) <= 1 + MAX_MISSING:
                     continue
                 for k, c in enumerate(cands):
-                    if k not in used and link_miss(prev, c, steps) <= LINK_PX * steps \
-                            and np.hypot(c["vx"] - prev["vx"], c["vy"] - prev["vy"]) <= LINK_DV:
+                    if k not in used and links(prev, c, steps) is not None:
                         used.add(k)
                         grown.append(ch + [c])
                         break

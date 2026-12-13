@@ -42,6 +42,37 @@ SUN_XY = INSTRUMENT.sun_xy
 PUBLISH_DELAY = timedelta(minutes=16)
 LINK_PX = 3.0       # predicted vs found position, one frame on
 LINK_DV = 1.0       # velocity change between windows, px/frame
+# C2's four-frame windows measure a comet's motion to 1-2 px/frame, and
+# LINK_DV broke the track of Ruan's comet of 2026-11-01 into pieces while it
+# was the best candidate in the field from 23:00 to 00:00 (scores 7.1-8.0,
+# motion read (-5,-9.5), (-5.5,-11.5), (-6.5,-13.5), (-5.5,-11.5)). Loosened
+# for every pair, to 2 px/frame, C2's alerts that pass the page gates nearly
+# triple (2026-11-06..13: 9 to 26) for no comet; loosened only for pairs of
+# strong candidates (INSTRUMENT.link_strong), replayed over C2's candidates
+# of 2026-10-24..12-11 (scripts/link-replay.py over a fresh kreutz.run --n 4):
+#   rule                         comets of 31   alerts past the gates
+#   LINK_PX 3, LINK_DV 1 alone        15              65
+#   pairs 7+ within 4 px, 2.0         15              72
+#   pairs 7+ within 5 px, 2.5         16              74
+#   pairs 7.5+ within 5 px, 2.5       15              67
+#   pairs 6.5+ within 5 px, 2.5       17             112
+# 7+/5/2.5 alerts on Ruan's comet at 23:24, 13 hours before his report was
+# posted, and on four more 12 to 60 minutes sooner. Other instruments keep
+# LINK_PX and LINK_DV for every pair (not measured there).
+LINK_STRONG = INSTRUMENT.link_strong
+
+
+def links(prev, c, steps):
+    """How far c misses prev's prediction `steps` frames on, if the two may
+    link (LINK_PX and LINK_DV, or LINK_STRONG's for a pair of strong
+    candidates); None if they may not."""
+    px, dv = LINK_PX, LINK_DV
+    if LINK_STRONG and min(prev["score"], c["score"]) >= LINK_STRONG[0]:
+        px, dv = LINK_STRONG[1], LINK_STRONG[2]
+    d = link_miss(prev, c, steps)
+    if d <= px * steps and np.hypot(c["vx"] - prev["vx"], c["vy"] - prev["vy"]) <= dv:
+        return d
+    return None
 
 
 def link_miss(prev, c, steps):
@@ -146,12 +177,12 @@ def tracks(by_time, threshold, link):
                 done.append(ch)
                 continue
             # across a missing frame the prediction is two frames out
-            best, bd = None, LINK_PX * steps
+            best, bd = None, None
             for k, c in enumerate(cands):
                 if k in used:
                     continue
-                d = link_miss(last, c, steps)
-                if d <= bd and np.hypot(c["vx"] - last["vx"], c["vy"] - last["vy"]) <= LINK_DV:
+                d = links(last, c, steps)
+                if d is not None and (bd is None or d <= bd):
                     best, bd = k, d
             if best is None:
                 done.append(ch)

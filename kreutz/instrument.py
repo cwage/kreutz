@@ -126,6 +126,11 @@ class Instrument:
     # about 27 s with the pass at eight frames against 14 s without. CCOR
     # keeps the rest of the annulus only, as it was measured (live.OFF_LANE_LINK).
     off_lane_whole: bool = False
+    # Candidates both scoring link_strong[0] or more link window to window
+    # within link_strong[1] px per frame of the prediction and link_strong[2]
+    # px/frame of each other's motion, not evaluate.LINK_PX and LINK_DV; None
+    # leaves every pair to those (evaluate.links).
+    link_strong: tuple = None
     # Arcsec per px of a frame held solar north up about sun_xy (LASCO
     # level 0.5 after lasco.load); None where each frame has a WCS (CCOR).
     arcsec_px: float = None
@@ -263,7 +268,7 @@ INSTRUMENTS = {
                      "https://umbra.nascom.nasa.gov/pub/lasco_level05/", True, False,
                      200, 700, None, None, (510.2, 516.5), False, None, 8, 4.0, 12,
                      source="lasco", cadence_min=12, shape=(1024, 1024), speed_max=24.0, star_min_r=_STAR_MIN_R["c2"],
-                     page_lane_px=40.0, arcsec_px=11.9, **_LASCO),
+                     page_lane_px=40.0, arcsec_px=11.9, link_strong=(7.0, 5.0, 2.5), **_LASCO),
     "c3": Instrument("c3", "C3", "LASCO C3", "05",
                      "https://umbra.nascom.nasa.gov/pub/lasco/lastimage/level_05/",
                      "https://umbra.nascom.nasa.gov/pub/lasco_level05/", True, False,
