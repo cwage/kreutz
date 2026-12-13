@@ -2336,3 +2336,18 @@ def test_our_own_report_lines_are_in_the_reporters_frame(monkeypatch, tmp_path):
     assert live.form_lines([{"time": "2026-12-10T13:36:00", "x": 120.3, "y": 898.8}]) == [f"1336 {x:.0f} {y:.0f}"]
     pts = [(datetime(2026, 12, 10, 13, 36), 120.3, 898.8, 9.0)]
     assert report.block(pts)[0] == [f"1336 {x:.0f} {y:.0f}"]
+
+
+def test_strong_candidates_link_more_loosely_where_the_instrument_says(monkeypatch):
+    # Ruan's comet of 2026-11-01 in C2's four-frame windows: the best candidate in
+    # the field, its motion read to 1-2 px/frame, so LINK_DV broke its track
+    a = {"x": 433.0, "y": 965.0, "vx": -5.5, "vy": -11.5, "score": 7.1}
+    b = {"x": 427.0, "y": 952.0, "vx": -6.5, "vy": -13.5, "score": 7.2}
+    c = {"x": 422.0, "y": 942.0, "vx": -5.5, "vy": -11.5, "score": 7.8}
+    monkeypatch.setattr(evaluate, "LINK_STRONG", None)
+    assert evaluate.links(a, b, 1.0) is None and evaluate.links(b, c, 1.0) is None
+    monkeypatch.setattr(evaluate, "LINK_STRONG", INSTRUMENTS["c2"].link_strong)
+    assert evaluate.links(a, b, 1.0) is not None and evaluate.links(b, c, 1.0) is not None
+    weak = dict(b, score=6.0)  # a weak candidate links as before
+    assert evaluate.links(a, weak, 1.0) is None
+    assert INSTRUMENTS["ccor1"].link_strong is None and INSTRUMENTS["ccor2"].link_strong is None
