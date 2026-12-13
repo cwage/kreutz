@@ -2351,3 +2351,24 @@ def test_strong_candidates_link_more_loosely_where_the_instrument_says(monkeypat
     weak = dict(b, score=6.0)  # a weak candidate links as before
     assert evaluate.links(a, weak, 1.0) is None
     assert INSTRUMENTS["ccor1"].link_strong is None and INSTRUMENTS["ccor2"].link_strong is None
+
+
+def test_frames_after_a_hole_wait_for_the_frames_before_them():
+    # C2 2026-12-13: 19:12 landed at 19:16, the frames missing before it at 19:42-19:50
+    T = lambda h, m: datetime(2026, 12, 13, h, m)
+    times = [T(18, 0), T(18, 12), T(19, 12), T(19, 24)]
+    landed = {0: T(17, 40), 1: T(17, 50), 2: T(19, 16), 3: T(19, 29)}
+    hold = timedelta(minutes=60)
+    todo, note = live.held_back(times, landed, [0, 1, 2, 3], T(17, 48), T(19, 30), hold)
+    assert todo == [0, 1] and "19:12" in note  # the windows before the hole go ahead, the rest wait
+    todo, note = live.held_back(times, landed, [2, 3], T(18, 12), T(20, 20), hold)
+    assert todo == [2, 3] and note is None  # an hour on, the hole is taken as it is
+    # the hole filled: 18:24-19:00 landed, and the windows go in order
+    times2 = [T(18, 24), T(18, 36), T(18, 48), T(19, 0), T(19, 12), T(19, 24)]
+    landed2 = {0: T(19, 50), 1: T(19, 50), 2: T(19, 50), 3: T(19, 50), 4: T(19, 16), 5: T(19, 29)}
+    todo, note = live.held_back(times2, landed2, list(range(6)), T(18, 12), T(19, 51), hold)
+    assert todo == list(range(6)) and note is None
+    # a window before the last one searched (a hole filling late) goes ahead; no hold, no change
+    assert live.held_back(times, landed, [0, 1], T(19, 24), T(19, 30), hold) == ([0, 1], None)
+    assert live.held_back(times, landed, [2, 3], T(18, 12), T(19, 30), timedelta(0)) == ([2, 3], None)
+    assert INSTRUMENTS["c2"].backfill_hold_min and not INSTRUMENTS["ccor1"].backfill_hold_min
