@@ -101,3 +101,9 @@ def test_an_off_lane_track_heading_out_and_speeding_up_is_outflow():
     # a comet heading out and slowing, as a comet does: not outflow
     leaving = [dict(blob[0], vx=6.0, vy=-8.0), dict(blob[1], vx=3.5, vy=-4.5)]
     assert live.outflow(leaving, sun) is None
+
+
+def test_only_lasco_keeps_sector_tracks_off_the_flow():
+    from kreutz.instrument import INSTRUMENTS
+    assert INSTRUMENTS["c2"].off_lane_whole and INSTRUMENTS["c3"].off_lane_whole
+    assert not INSTRUMENTS["ccor1"].off_lane_whole and not INSTRUMENTS["ccor2"].off_lane_whole

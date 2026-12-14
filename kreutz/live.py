@@ -130,8 +130,8 @@ made of them alone alerts at OFF_LANE_LINK windows, isn't held to the
 lane's flow, is dropped beside a planet or when slow (see OFF_LANE_LINK),
 and isn't paged until the follow-up confirms it. With it on, a track found
 in the sector that doesn't move as the lane does isn't dropped for that
-but goes on as an off-lane track, on the same rules; and on LASCO the pass
-takes in the sector as well (instrument.off_lane_whole), so a comet
+but goes on as an off-lane track, on the same rules, where the pass takes
+in the sector as well (instrument.off_lane_whole, LASCO), so a comet
 crossing the sector's edge keeps one track.
 --render makes a confirmed object's cutouts and pictures (render.py,
 style.py) in the background under data/render/<alert name>/, and again
@@ -1977,9 +1977,13 @@ def main():
                         why = None
                     else:
                         why = off_flow(field, c["x"], c["y"], m.vx, m.vy, seq.shape[0])
-                    if why and args.off_lane:
+                    if why and args.off_lane and INSTRUMENT.off_lane_whole:
                         # in the sector but not moving as the lane does: not a Kreutz
-                        # comet, and from here an off-lane track, on its rules
+                        # comet, and from here an off-lane track, on its rules (where the
+                        # off-lane pass covers the sector too, LASCO: on CCOR-1, replayed
+                        # over 2026-12-14 06:00-15:00, the one track it kept so was a
+                        # star on the masked corner at (327,1836), measured on 7 frames
+                        # and bound to be confirmed and paged)
                         c["off_flow"] = why
                         print(f"{t:%H:%M} track at ({c['x']:.0f},{c['y']:.0f}) is {why}: "
                               f"kept as an off-lane track, to alert at {OFF_LANE_LINK} windows", file=sys.stderr)
