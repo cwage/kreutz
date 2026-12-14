@@ -131,6 +131,10 @@ class Instrument:
     # px/frame of each other's motion, not evaluate.LINK_PX and LINK_DV; None
     # leaves every pair to those (evaluate.links).
     link_strong: tuple = None
+    # Minutes to hold the frames that come after a hole in the feed, so the
+    # frames missing from it, if they come, are searched first (live.held_back);
+    # 0 searches frames as they land.
+    backfill_hold_min: int = 0
     # Arcsec per px of a frame held solar north up about sun_xy (LASCO
     # level 0.5 after lasco.load); None where each frame has a WCS (CCOR).
     arcsec_px: float = None
@@ -188,7 +192,7 @@ class Instrument:
 # any one month (2024-2026 reports), and C2 follows. So the lane and the
 # search sector are the season's, from the samples within a month of the
 # date in any year (lane.season_samples).
-_LASCO = dict(edge_px=14, max_missing=2, season_days=15, line_like=False, off_lane_whole=True)
+_LASCO = dict(edge_px=14, max_missing=2, season_days=15, line_like=False, off_lane_whole=True, backfill_hold_min=90)
 # Stars down to just outside the search's inner edge: CCOR's 350 px would
 # leave out most of C3's field (it ends ~540 px out). Bright stars leave
 # residue past CCOR's 4 px mask, which stacks into slow tracks drifting

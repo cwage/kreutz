@@ -88,3 +88,16 @@ def test_a_sector_track_off_the_flow_goes_on_as_an_off_lane_track():
     assert live.off_lane_track(lane + [{"x": 888.0, "y": 844.0}, {"x": 890.0, "y": 830.0}])  # and stays one as it grows
     assert live.off_lane_track([{"found_by": "off-lane"}, {"found_by": "off-lane"}])
     assert not live.off_lane_track([{"found_by": "off-lane"}, {"found_by": None}])
+
+
+def test_an_off_lane_track_heading_out_and_speeding_up_is_outflow():
+    sun = (510.2, 516.5)
+    # C2 2026-12-13 17:36-18:24: straight out from the Sun, 5.7 to 10.0 px/frame
+    blob = [{"x": 659.0, "y": 364.0, "vx": 3.5, "vy": -4.5}, {"x": 682.0, "y": 332.0, "vx": 6.0, "vy": -8.0}]
+    assert live.outflow(blob, sun) and "outflow" in live.outflow(blob, sun)
+    # Yang's Meyer comet of 2026-11-07: across, steady
+    meyer = [{"x": 880.0, "y": 887.0, "vx": 3.0, "vy": -14.0}, {"x": 900.0, "y": 761.0, "vx": 2.5, "vy": -14.0}]
+    assert live.outflow(meyer, sun) is None
+    # a comet heading out and slowing, as a comet does: not outflow
+    leaving = [dict(blob[0], vx=6.0, vy=-8.0), dict(blob[1], vx=3.5, vy=-4.5)]
+    assert live.outflow(leaving, sun) is None

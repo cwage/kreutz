@@ -791,6 +791,32 @@ def sunward(c, sun_xy):
     return float(abs((heading - to_sun + 180) % 360 - 180)), float(np.hypot(c["vx"], c["vy"]))
 
 
+# An off-lane track heading straight out from the Sun and speeding up is
+# the Sun's outflow (a blob off a streamer, a CME's front), not a comet: a
+# comet heading out slows down. With the back-fill hold C2's off-lane pass
+# held one for an hour on 2026-12-13 (17:36-18:24 at (659,364)->(682,332),
+# 6 deg off straight out, 5.7 to 10.0 px/frame) and confirmed it on 9
+# frames; the comets of other groups it alerted on in replays (11-07 twice,
+# 10-28, 12-09, and 11-07's again leaving the field) ran 58-155 deg off
+# straight out at 0.93-1.03 times their first speed.
+OUTFLOW_DEG = 30.0
+OUTFLOW_GAIN = 1.25
+OUTFLOW_DV = 2.0  # px/frame
+
+
+def outflow(ch, sun_xy):
+    """Why a chain is the Sun's outflow, or None: its last motion within
+    OUTFLOW_DEG of straight away from the Sun, and its speed up by
+    OUTFLOW_GAIN times and OUTFLOW_DV px/frame since its first window."""
+    a, b = ch[0], ch[-1]
+    v0, v1 = np.hypot(a["vx"], a["vy"]), np.hypot(b["vx"], b["vy"])
+    out = np.degrees(np.arctan2(b["y"] - sun_xy[1], b["x"] - sun_xy[0]))
+    off = abs((np.degrees(np.arctan2(b["vy"], b["vx"])) - out + 180) % 360 - 180)
+    if off <= OUTFLOW_DEG and v1 >= OUTFLOW_GAIN * v0 and v1 - v0 >= OUTFLOW_DV:
+        return f"outflow ({off:.0f} deg off straight out from the Sun, {v0:.1f} to {v1:.1f} px/frame)"
+    return None
+
+
 def near_planet(x, y, t):
     """The planet within PLANET_PX of report position (x, y) at t, or None
     (or where there's no frame to place it by)."""
@@ -1652,6 +1678,49 @@ BG_MAX_GAP = timedelta(hours=2)
 LATE = timedelta(hours=6)
 
 
+# NASA sends LASCO's frames out of order after a hole in its feed: the
+# newest first, the frames missing from the hole 13-45 minutes later in a
+# burst (C2 2026-12-13: 19:12 landed 19:16, 16:36-18:12 at 19:42, 18:24-18:48
+# at 19:50; C3 12-13: 00:30-00:54 landed 00:38-01:03, 12-12 22:06-12-13
+# 00:18 at 01:21-01:24). A window searched before the frames ahead of it
+# ends every chain the search holds (they can't link across the hole) and
+# drops every unconfirmed follow-up as not seen across it, and the frames
+# that then fill the hole are searched with none of them: C2 and C3
+# searched a window after a newer one 5 and 11 times on 12-13 alone, and
+# the C2 track of 17:24-18:12 on the Kreutz lane, alerted at 17:48 and held
+# five windows, was dropped at 19:46 as "not seen for 1.2 h (a gap in the
+# feed)" with the frames that held it on disk. So on LASCO a window more
+# than HOLE after the last one searched waits until its frame has been on
+# disk INSTRUMENT.backfill_hold_min minutes (90 on LASCO), or the frames before it
+# come. Of the C2 and C3 frames of 2026-10-24..12-13 that landed behind a newer
+# one (some 1800 a camera, near 40%), 69-75% landed within 60 minutes of the
+# first frame past the hole, 86-89% within 75 and 90-91% within 90; Ruan's comet
+# of 11-01, its frames 61 minutes behind, was dropped at 23:36 with a 60-minute
+# hold and followed in order with 90.
+HOLE = CADENCE * (MAX_MISSING + 1.5)
+BACKFILL_HOLD = timedelta(minutes=INSTRUMENT.backfill_hold_min)
+
+
+def held_back(times, landed, todo, latest, now, hold=None):
+    """The windows of `todo` (indices into times, in order) to search now,
+    and a note when the rest wait for a hole before them to fill: a window
+    more than HOLE after the last one searched (`latest`, or the one before
+    it in todo) whose frame landed less than `hold` ago. Windows before
+    `latest` (a hole filling) go ahead."""
+    hold = BACKFILL_HOLD if hold is None else hold
+    if not hold or latest is None:
+        return list(todo), None
+    out, prev = [], latest
+    for i in todo:
+        t = times[i]
+        if t - prev > HOLE and now - landed[i] < hold:
+            return out, (f"holding the {t:%H:%M} window for the frames before it (none since {prev:%H:%M}), "
+                         f"until {landed[i] + hold:%H:%M} UTC at the latest")
+        out.append(i)
+        prev = max(prev, t)
+    return out, None
+
+
 def run_starts(times):
     """For each frame, the index of the first frame of its run: the frames
     since the last gap longer than BG_MAX_GAP."""
@@ -1721,6 +1790,7 @@ def main():
     pruned = None  # when prune last ran
     reps, reps_at = None, None  # Sungrazer's latest reports, for the status page's matches
     last_waiting = None  # the last "waiting after a data gap" note said
+    last_holding = None  # the last "holding for the frames before it" note said
     while True:
         try:
             new = sync(datetime.now(timezone.utc).replace(tzinfo=None) - span + timedelta(hours=1))
@@ -1763,6 +1833,17 @@ def main():
                 last_waiting = waiting
         else:
             last_waiting = None
+        if todo and BACKFILL_HOLD:
+            landed = {i: datetime.fromtimestamp(Path(seq.paths[i]).stat().st_mtime, timezone.utc).replace(tzinfo=None)
+                      for i in todo}
+            todo, holding = held_back(seq.times, landed, todo, max(done) if done else None, now)
+            if holding and holding != last_holding:
+                print(f"{seq.times[-1]:%Y-%m-%d %H:%M}: {holding}", file=sys.stderr)
+                try:
+                    write_status(chains, pending, seq.times[-1], reps, waiting=holding, notify=bool(args.notify))
+                except Exception as e:
+                    print(f"status error: {e}", file=sys.stderr)
+            last_holding = holding
         for last in todo:
             t = seq.times[last]
             try:
@@ -1885,11 +1966,12 @@ def main():
                         # no lane to hold it to: a planet (bright, steady, and
                         # straight enough to be confirmed), or too slow to be a comet
                         body = near_planet(c["x"], c["y"], t)
-                        if body or np.hypot(m.vx, m.vy) < OFF_LANE_SPEED:
-                            why = f"{body}, {PLANET_PX} px or less away" if body else \
+                        flow_out = outflow(ch, sun_xy)
+                        if body or flow_out or np.hypot(m.vx, m.vy) < OFF_LANE_SPEED:
+                            why = f"{body}, {PLANET_PX} px or less away" if body else flow_out if flow_out else \
                                 f"slow off the lane ({np.hypot(m.vx, m.vy):.2f} px/frame over {len(m.points)} frames)"
                             remember(c, f"auto: {why}")
-                            log("planet" if body else "stationary", ch, now_utc, note=why)
+                            log("planet" if body else "outflow" if flow_out else "stationary", ch, now_utc, note=why)
                             print(f"{t:%H:%M} track at ({c['x']:.0f},{c['y']:.0f}) is {why}", file=sys.stderr)
                             continue
                         why = None
