@@ -2372,3 +2372,17 @@ def test_frames_after_a_hole_wait_for_the_frames_before_them():
     assert live.held_back(times, landed, [0, 1], T(19, 24), T(19, 30), hold) == ([0, 1], None)
     assert live.held_back(times, landed, [2, 3], T(18, 12), T(19, 30), timedelta(0)) == ([2, 3], None)
     assert INSTRUMENTS["c2"].backfill_hold_min and not INSTRUMENTS["ccor1"].backfill_hold_min
+
+
+def test_frames_on_disk_that_cant_be_searched_are_no_hole():
+    # C2 2026-12-15: every frame from 19:12 on disk, 19:24-20:36 too early in their run to search
+    T = lambda h, m: datetime(2026, 12, 14, h, m)
+    times = [T(19, 12), T(19, 24), T(19, 36), T(19, 48), T(20, 0), T(20, 12), T(20, 24), T(20, 36), T(20, 48), T(21, 0)]
+    landed = {i: datetime(2026, 12, 15, 5, 12) for i in range(len(times))}
+    todo, note = live.held_back(times, landed, [8, 9], T(19, 12), datetime(2026, 12, 15, 5, 36), timedelta(minutes=90))
+    assert todo == [8, 9] and note is None
+    # a real hole still holds: 19:24-20:36 missing
+    times2 = [T(19, 12), T(20, 48), T(21, 0)]
+    landed2 = {0: T(19, 20), 1: datetime(2026, 12, 15, 5, 12), 2: datetime(2026, 12, 15, 5, 12)}
+    todo, note = live.held_back(times2, landed2, [1, 2], T(19, 12), datetime(2026, 12, 15, 5, 36), timedelta(minutes=90))
+    assert todo == [] and "20:48" in note and "19:12" in note
