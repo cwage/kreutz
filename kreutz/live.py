@@ -1704,20 +1704,25 @@ BACKFILL_HOLD = timedelta(minutes=INSTRUMENT.backfill_hold_min)
 def held_back(times, landed, todo, latest, now, hold=None):
     """The windows of `todo` (indices into times, in order) to search now,
     and a note when the rest wait for a hole before them to fill: a window
-    more than HOLE after the last one searched (`latest`, or the one before
-    it in todo) whose frame landed less than `hold` ago. Windows before
-    `latest` (a hole filling) go ahead."""
+    with a hole in the frames on disk between it and the last one searched
+    (`latest`), a gap of more than HOLE, whose frame landed less than `hold`
+    ago. The frames on disk count, searched or not: after a long gap the
+    first 21 can't be searched (their background needs a run that long), and
+    taking them for a hole held C2 2026-12-15 an hour and a half on its 20:48
+    window with every frame from 19:12 on disk. Windows before `latest` (a
+    hole filling) go ahead."""
     hold = BACKFILL_HOLD if hold is None else hold
     if not hold or latest is None:
         return list(todo), None
-    out, prev = [], latest
+    out = []
     for i in todo:
         t = times[i]
-        if t - prev > HOLE and now - landed[i] < hold:
-            return out, (f"holding the {t:%H:%M} window for the frames before it (none since {prev:%H:%M}), "
-                         f"until {landed[i] + hold:%H:%M} UTC at the latest")
+        if t > latest:
+            prev = max([latest] + [u for u in times[:i] if latest <= u < t])
+            if t - prev > HOLE and now - landed[i] < hold:
+                return out, (f"holding the {t:%H:%M} window for the frames before it (none since {prev:%H:%M}), "
+                             f"until {landed[i] + hold:%H:%M} UTC at the latest")
         out.append(i)
-        prev = max(prev, t)
     return out, None
 
 
