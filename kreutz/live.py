@@ -459,18 +459,14 @@ OWN_BEFORE = timedelta(hours=36)
 def own_reports(reps, t_first, t_last):
     """This camera's Kreutz reports (not retracted) whose newest point is
     within OWN_BEFORE before t_first up to t_last, in other_kreutz's form."""
-    from .evaluate import OTHER_KINDS, retracted
+    from .evaluate import OTHER_KINDS, point_times, retracted
     gone = retracted(reps)
     out = []
     for r in reps or []:
         if r.get("telescope") != INSTRUMENT.telescope or r.get("group") != "Kreutz" or not r.get("points") \
                 or r.get("kind") not in OTHER_KINDS or r["id"] in gone:
             continue
-        posted = datetime.strptime(r["posted_utc"], "%Y-%m-%dT%H:%M:%SZ")
-        times = []
-        for hhmm, _, _ in r["points"]:
-            ot = posted.replace(hour=int(hhmm[:2]), minute=int(hhmm[2:]), second=0)
-            times.append(ot - timedelta(days=1) if ot > posted else ot)
+        times = point_times(r)
         k = max(range(len(times)), key=lambda i: times[i])
         if t_first - OWN_BEFORE <= times[k] <= t_last:
             out.append({"reporter": r["reporter"], "id": r["id"], "telescope": r["telescope"],

@@ -21,7 +21,7 @@ import argparse
 import json
 import warnings
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 import numpy as np
 from astropy.io import fits
@@ -379,6 +379,39 @@ def own_report_xy(t, x, y):
     return report_to_lasco_rolled(t, x, y) if INSTRUMENT.source == "lasco" else (x, y)
 
 
+# A report gives each point's time of day (HHMM) and no date. Dating each
+# point on its own (the posting's day, or the day before for a time after
+# the posting) tore 31 of 2665 archived reports in two: a point a little
+# after the posting (a reporter's clock or the frame time read running
+# ahead, up to ~80 min on LASCO) went to the day before, as did the later
+# half of an evening's observations posted the next afternoon
+# (Barraclough's CCOR-2 Additional Observations of 2026-12-14 15:00-23:30,
+# posted 12-15 19:18, whose audit then judged a torn track a MISS). The
+# points are dated together instead: the shortest span of times that ends
+# no later than POINT_SLACK after the posting. A report with one mistyped
+# late time (2 in the archive) goes to the day before with it, as it did
+# half-way before.
+POINT_SLACK = timedelta(minutes=90)
+
+
+def point_times(r):
+    """The datetimes of report r's points, in its order."""
+    posted = datetime.strptime(r["posted_utc"], "%Y-%m-%dT%H:%M:%SZ")
+    latest = posted + POINT_SLACK
+    tod = [timedelta(hours=int(hhmm[:2]), minutes=int(hhmm[2:])) for hhmm, _, _ in r["points"]]
+    best = None
+    for end in tod:  # each point in turn as the last
+        t_end = datetime.combine(latest.date(), time()) + end
+        if t_end > latest:
+            t_end -= timedelta(days=1)
+        ts = [datetime.combine(t_end.date(), time()) + d for d in tod]
+        ts = [t - timedelta(days=1) if t > t_end else t for t in ts]
+        key = (t_end - min(ts), -t_end.timestamp())  # shortest, then latest
+        if best is None or key < best[0]:
+            best = (key, ts)
+    return best[1] if best else []
+
+
 def report_points(reports, day, inst=None):
     """(report, [(time, x, y)]) for reports with points on or around `day`,
     in L1b report coordinates (see swpc_canvas_to_report), from our
@@ -393,10 +426,7 @@ def report_points(reports, day, inst=None):
             continue
         posted = datetime.strptime(r["posted_utc"], "%Y-%m-%dT%H:%M:%SZ")
         pts = []
-        for hhmm, x, y in r["points"]:
-            t = posted.replace(hour=int(hhmm[:2]), minute=int(hhmm[2:]), second=0)
-            if t > posted:
-                t -= timedelta(days=1)
+        for t, (_, x, y) in zip(point_times(r), r["points"]):
             if INSTRUMENT.swpc_canvas and r.get("reporter") in SWPC_CANVAS_REPORTERS:
                 xy = swpc_canvas_to_report(t.replace(second=INSTRUMENT.second), x, y)
                 if xy is None:
@@ -506,12 +536,7 @@ def other_kreutz(reports, t_first, t_last):
         t0 = t_first - OTHER_BEFORE.get(r["telescope"], OTHER_BEFORE_DEFAULT)
         t1 = t_last + OTHER_AFTER
         posted = datetime.strptime(r["posted_utc"], "%Y-%m-%dT%H:%M:%SZ")
-        times = []
-        for hhmm, _, _ in r["points"]:
-            ot = posted.replace(hour=int(hhmm[:2]), minute=int(hhmm[2:]), second=0)
-            times.append(ot - timedelta(days=1) if ot > posted else ot)
-        if not times:
-            times = [posted]
+        times = point_times(r) or [posted]
         if any(t0 <= ot <= t1 for ot in times):
             newest = max(range(len(times)), key=lambda i: times[i]) if r["points"] else None
             out.append({"reporter": r["reporter"], "id": r["id"], "telescope": r["telescope"],

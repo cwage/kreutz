@@ -2386,3 +2386,26 @@ def test_frames_on_disk_that_cant_be_searched_are_no_hole():
     landed2 = {0: T(19, 20), 1: datetime(2026, 12, 15, 5, 12), 2: datetime(2026, 12, 15, 5, 12)}
     todo, note = live.held_back(times2, landed2, [1, 2], T(19, 12), datetime(2026, 12, 15, 5, 36), timedelta(minutes=90))
     assert todo == [] and "20:48" in note and "19:12" in note
+
+
+def _timed(posted_utc, *hhmm):
+    return {"posted_utc": posted_utc, "points": [[h, 0.0, 0.0] for h in hhmm]}
+
+
+def test_point_times_dates_a_reports_points_together():
+    D = datetime
+    # an evening's observations posted the next afternoon, before their own
+    # time of day for the later half: all the day before, not torn in two
+    assert evaluate.point_times(_timed("2026-12-15T19:18:33Z", "1500", "1800", "2000", "2330")) == [
+        D(2026, 12, 14, 15), D(2026, 12, 14, 18), D(2026, 12, 14, 20), D(2026, 12, 14, 23, 30)]
+    # a last point four minutes after the posting: the posting's day
+    assert evaluate.point_times(_timed("2026-12-15T20:56:37Z", "1615", "2000", "2100")) == [
+        D(2026, 12, 15, 16, 15), D(2026, 12, 15, 20), D(2026, 12, 15, 21)]
+    # across midnight, and listed newest first: as before
+    assert evaluate.point_times(_timed("2026-12-15T01:00:00Z", "2330", "0015")) == [
+        D(2026, 12, 14, 23, 30), D(2026, 12, 15, 0, 15)]
+    assert evaluate.point_times(_timed("2026-12-15T18:00:00Z", "1730", "1715", "1700")) == [
+        D(2026, 12, 15, 17, 30), D(2026, 12, 15, 17, 15), D(2026, 12, 15, 17)]
+    # more than POINT_SLACK after the posting: the day before
+    assert evaluate.point_times(_timed("2026-12-15T10:00:00Z", "1200")) == [D(2026, 12, 14, 12)]
+    assert evaluate.point_times(_timed("2026-12-15T10:00:00Z")) == []
