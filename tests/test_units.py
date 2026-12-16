@@ -2409,3 +2409,35 @@ def test_point_times_dates_a_reports_points_together():
     # more than POINT_SLACK after the posting: the day before
     assert evaluate.point_times(_timed("2026-12-15T10:00:00Z", "1200")) == [D(2026, 12, 14, 12)]
     assert evaluate.point_times(_timed("2026-12-15T10:00:00Z")) == []
+
+
+def test_audit_leaves_out_reports_from_a_gap_the_watcher_couldnt_search():
+    from kreutz import audit
+    D = datetime
+    done = [D(2026, 12, 15, 8, 0), D(2026, 12, 15, 8, 12), D(2026, 12, 16, 4, 24), D(2026, 12, 16, 4, 36)]
+    # Boonplod's points of 12-16 01:26-01:48, in SOHO's outage: nothing searched by 03:48
+    assert not audit.searched_during(done, D(2026, 12, 16, 1, 26), D(2026, 12, 16, 1, 48) + audit.MISS_AFTER)
+    # searching resumed within MISS_AFTER of the last point: judged as before
+    assert audit.searched_during(done, D(2026, 12, 16, 2, 30), D(2026, 12, 16, 2, 40) + audit.MISS_AFTER)
+    assert audit.searched_during(done, D(2026, 12, 15, 7, 50), D(2026, 12, 15, 8, 5))
+    assert not audit.searched_during(done, D(2026, 12, 16, 5, 0), D(2026, 12, 16, 6, 0))
+
+
+def test_audit_keeps_the_windows_searched_past_the_watchers_own(tmp_path, monkeypatch):
+    from kreutz import audit
+    live = tmp_path / "live"
+    live.mkdir()
+    monkeypatch.setattr(audit, "LIVE", live)
+    monkeypatch.setattr(audit, "STATE", live / "audit.json")
+    monkeypatch.setattr(audit, "fetch_reports", lambda since: [])
+    monkeypatch.setattr(audit, "field_or_none", lambda *a, **k: None)
+    def run(times):
+        (live / "state.json").write_text(json.dumps({"done": times, "tracks": [], "follow": []}))
+        audit.audit()
+        return json.loads((live / "audit.json").read_text())
+    st = run(["2026-12-15T08:00:00", "2026-12-15T08:12:00"])
+    assert st["searched_from"] == "2026-12-15T08:00:00"
+    st = run(["2026-12-16T04:24:00", "2026-12-16T04:36:00"])  # the watcher has let 12-15 go
+    assert st["searched"] == ["2026-12-15T08:00:00", "2026-12-15T08:12:00",
+                              "2026-12-16T04:24:00", "2026-12-16T04:36:00"]
+    assert st["searched_from"] == "2026-12-15T08:00:00"
