@@ -52,13 +52,18 @@ earned it: the comet was caught if any of its reports' points were.
 
 The searched span starts where this audit first ran on the watcher (the
 watcher's own state only keeps its last ~11 hours), and never before its
-first logged decision: nothing earlier was recorded. What's been said is
+first logged decision: nothing earlier was recorded. Within it, a report
+seen while the watcher couldn't search (no window from its first point to
+two hours after its last: an outage, and the frames gathered after one)
+isn't judged; the audit keeps the windows searched for that, since the
+watcher keeps only its recent ones. What's been said is
 kept in <live dir>/audit.json, so a verdict is printed once. --since looks
 back from a given time instead, printing every verdict and remembering
 nothing. A failure to reach Sungrazer is only reported after three in a row.
 """
 
 import argparse
+import bisect
 import json
 import os
 import subprocess
@@ -82,6 +87,7 @@ LOG = DATA / "audit.log"            # --loop: every line said, with when
 DIGEST_STATE = DATA / "audit-digest.json"  # --digest: when the last one went
 DIGEST_TEXT = DATA / "audit-digest.txt"    # --digest: the last one
 LOOP_S = 1800
+SEARCHED_KEEP = timedelta(days=10)  # the windows searched, kept to tell an outage from a miss
 DIGEST_LINES = 25                   # keep it short
 
 
@@ -209,6 +215,16 @@ def unflag(flagged, matched_by):
     return out
 
 
+def searched_during(done, t0, t1):
+    """Whether the watcher searched a window ending between t0 and t1
+    (`done` sorted). A report whose points fall in a gap it couldn't search
+    (SOHO's outage of 2026-12-15 08:12 to 12-16 04:24 on C2: no frames,
+    then 21 in a row to gather) isn't one it missed: before this the audit
+    called Boonplod's C2 comet of 12-16 01:26-01:48 a MISS."""
+    i = bisect.bisect_left(done, t0)
+    return i < len(done) and done[i] <= t1
+
+
 def fetch_reports(since):
     """Sungrazer's reports, newest page first, back to a day before `since`."""
     reps = []
@@ -225,11 +241,16 @@ def audit(since=None):
     `since` is given)."""
     st = json.loads(STATE.read_text()) if STATE.exists() and not since else {}
     live = json.loads((LIVE / "state.json").read_text())
-    done = [datetime.fromisoformat(t) for t in live["done"]]
+    done = sorted(datetime.fromisoformat(t) for t in live["done"])
     if not done:
         return []
     log = [json.loads(ln) for ln in open(LIVE / "log.jsonl")] if (LIVE / "log.jsonl").exists() else []
     newest = max(done)
+    # The watcher keeps only its recent windows; the audit, every 30 min,
+    # keeps them all (SEARCHED_KEEP) to tell an outage from a miss.
+    searched = sorted(set(done) | {datetime.fromisoformat(t) for t in st.get("searched", [])})
+    st["searched"] = [t.isoformat() for t in searched if newest - t <= SEARCHED_KEEP]
+    searched_from = datetime.fromisoformat(st.setdefault("searched_from", done[0].isoformat()))
     start = since or (datetime.fromisoformat(st["start"]) if "start" in st else min(done))
     st["start"] = start.isoformat()
     if log:
@@ -252,6 +273,8 @@ def audit(since=None):
     for rid, (r, pts) in rp.items():
         if pts[-1][0] < start or pts[0][0] > newest:
             continue  # seen while the watcher wasn't searching
+        if pts[0][0] >= searched_from and not searched_during(searched, pts[0][0], pts[-1][0] + MISS_AFTER):
+            continue  # seen during an outage the watcher couldn't search through
         judged[rid] = judge(r, pts, cands, fate, newest, field)
         for _, rec in judged[rid][1]:
             if rec and rec.get("alert"):
