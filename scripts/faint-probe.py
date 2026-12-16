@@ -168,9 +168,15 @@ def main():
     ap.add_argument("--n", type=int, default=8)
     ap.add_argument("--pics", nargs="*", help="HHMM of frames to picture (default: the report's points)")
     ap.add_argument("--end", help="HHMM of the last frame of the scanned/pictured window (default: the last report point)")
+    ap.add_argument("--bg", type=int, default=BG_FRAMES,
+                    help=f"background: the median of this many frames before each (default {BG_FRAMES}, the pipeline's)")
+    ap.add_argument("--bg-skip", type=int, default=BG_SKIP,
+                    help=f"frames skipped between a frame and its background (default {BG_SKIP})")
     ap.add_argument("--out", default="/out")
     ap.add_argument("--name")
     args = ap.parse_args()
+    bg_n, bg_skip = args.bg, args.bg_skip
+    back = max(bg_skip + bg_n, BG_SKIP + STAR_FRAMES)  # frames before each that its maps need
 
     r = {r["id"]: r for r in all_reports()}[args.report]
     posted = datetime.strptime(r["posted_utc"], "%Y-%m-%dT%H:%M:%SZ")
@@ -188,7 +194,7 @@ def main():
     first = parse_hhmm(args.t_from, t0) if args.t_from else t0 + (args.n - 5) * -CADENCE
     last = parse_hhmm(args.t_to, t0) if args.t_to else pts[-1][0] + 4 * CADENCE
     span_first = first - CADENCE * (args.n - 1)
-    seq = Sequence(frame_paths(span_first - CADENCE * (BG_FRAMES + BG_SKIP + STAR_FRAMES + 2),
+    seq = Sequence(frame_paths(span_first - CADENCE * (max(BG_FRAMES + BG_SKIP, back) + STAR_FRAMES + 2),
                                last + CADENCE / 2))
     H, W = seq.shape
     times = seq.times
@@ -222,7 +228,7 @@ def main():
     print(f"frames {times[ana[0]]:%m-%d %H:%M}..{times[ana[-1]]:%m-%d %H:%M} ({len(ana)}), region rows {R0}:{R1} cols {C0}:{C1}")
 
     # Raw crops (dark-filled by seq.raw) of every frame any analysed frame needs.
-    need = sorted({j for i in ana for j in range(i - BG_SKIP - BG_FRAMES, i + 1) if j >= 0})
+    need = sorted({j for i in ana for j in range(i - back, i + 1) if j >= 0})
     crops, pipe = {}, {}
     for i in ana:  # live maps first, while seq still holds what they need
         pipe[i] = np.array(seq.significance(i)[R0:R1, C0:C1], np.float32)
@@ -237,7 +243,7 @@ def main():
     maps = {v: {} for v in VARIANTS}
     plain_imgs, star_imgs = {}, {}
     for i in ana:
-        nb = [j for j in range(i - BG_SKIP - BG_FRAMES, i - BG_SKIP) if j >= 0]
+        nb = [j for j in range(i - bg_skip - bg_n, i - bg_skip) if j >= 0]
         bg = np.nanmedian(np.stack([crops[j] for j in nb]), axis=0)
         d = crops[i] - bg
         bad = ~np.isfinite(d)
@@ -266,7 +272,7 @@ def main():
             maps[v][i] = np.clip(out[v], -CLIP_SIGMA, CLIP_SIGMA).astype(np.float32)
         plain_imgs[i] = gaussian_filter(np.where(valid, d, np.nan), 1.5)
         star_imgs[i] = gaussian_filter(np.where(valid, ds, np.nan), 1.5)
-        for j in [j for j in crops if j < i - BG_SKIP - BG_FRAMES - STAR_FRAMES - 2]:
+        for j in [j for j in crops if j < i - back - STAR_FRAMES - 2]:
             del crops[j]
 
     def cut(img, i, dv=(0.0, 0.0), half=HALF, fill=0.0):
