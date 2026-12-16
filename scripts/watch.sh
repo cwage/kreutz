@@ -7,7 +7,8 @@
 #   - every 5 min: a status.json more than 45 min old (a stalled watcher,
 #     or a feed that stays down; single feed errors are left out)
 #   - every 30 min: kreutz.audit for each instrument (missed, vetoed and
-#     lost reported comets; alerts that came to nothing)
+#     lost reported comets; alerts that came to nothing), and every 5 min
+#     the new lines of data/audit.log (the audit container's verdicts)
 # Runs until killed; meant for a terminal or a monitor that reads its lines.
 cd "$(dirname "$0")/.."
 # Polls each container's log every 30 s from the last timestamp seen,
@@ -47,8 +48,21 @@ for e in "${labels[@]}"; do
   if [ -n "${box[$key]}" ]; then follow "$label" "${box[$key]}" &
   elif [ -d "data/$dir" ]; then echo "[$label] no watcher container running"; fi
 done
+# The audit container (kreutz.audit --loop) and this script's own audit
+# runs share one record of what has been said, so a verdict the container
+# reaches first is never printed here: it goes only to data/audit.log
+# (2026-12-15: a CCOR-2 MISS at 14:41 never reached this script). Relay
+# that log's new lines too; it holds only what the container said, so
+# nothing comes twice. From a minute back, as follow() starts.
+audit_n=$(awk -v s="$(date -u -d '1 minute ago' +%Y-%m-%dT%H:%M)" '$1 < s' data/audit.log 2>/dev/null | wc -l)
 i=0
 while true; do
+  n=$({ wc -l < data/audit.log; } 2>/dev/null || echo 0)
+  [ "$n" -lt "$audit_n" ] && audit_n=0  # a new log
+  if [ "$n" -gt "$audit_n" ]; then
+    tail -n +"$((audit_n + 1))" data/audit.log | head -n "$((n - audit_n))" | cut -d' ' -f2-
+    audit_n=$n
+  fi
   for e in "${labels[@]}"; do
     IFS=: read -r key label dir <<< "$e"
     [ -n "${box[$key]}" ] || continue
