@@ -1737,6 +1737,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--threshold", type=float, default=5.5)
     ap.add_argument("--link", type=int, default=3)
+    ap.add_argument("--link-miss", type=int, default=0, metavar="K",
+                    help="a chain the search doesn't extend survives K windows and links across them (default 0)")
     ap.add_argument("--n", type=int, default=4)
     ap.add_argument("--notify", help="command run with the alert .json path as argument")
     ap.add_argument("--orbit-threshold", type=float, metavar="T",
@@ -1913,18 +1915,21 @@ def main():
             for c in cands:
                 c["time"] = t.isoformat()
             # link onto open chains
-            grown, used = [], set()
+            grown, used, kept = [], set(), []
             for ch in chains:
                 prev = ch[-1]
                 steps = (t - datetime.fromisoformat(prev["time"])) / FRAME
-                if not 1 <= round(steps) <= 1 + MAX_MISSING:
+                if not 1 <= round(steps) <= 1 + MAX_MISSING + args.link_miss:
                     continue
                 for k, c in enumerate(cands):
                     if k not in used and links(prev, c, steps) is not None:
                         used.add(k)
                         grown.append(ch + [c])
                         break
-            chains = grown + [[c] for k, c in enumerate(cands) if k not in used]
+                else:
+                    if round(steps) <= args.link_miss:
+                        kept.append(ch)  # not seen this window: --link-miss carries it to the next
+            chains = grown + kept + [[c] for k, c in enumerate(cands) if k not in used]
             done.add(t)
             print(f"{t:%Y-%m-%d %H:%M}: {len(cands)} candidates, {open_tracks(chains)}", file=sys.stderr)
             # The latest reports first, so a confirmation this window is
@@ -1942,6 +1947,8 @@ def main():
             except Exception as e:  # a follow-up must never take the watcher down
                 print(f"{t:%H:%M} follow-up error: {e}", file=sys.stderr)
             for ch in chains:
+                if ch[-1]["time"] != t.isoformat():
+                    continue  # carried over a missed window (--link-miss): decided when it last grew
                 revived = revivable(ch[-1], t) if len(ch) == REVIVE else None
                 off_lane = off_lane_track(ch)
                 if (len(ch) == (OFF_LANE_LINK if off_lane else args.link) and not is_known(ch[-1], t) or revived) \
