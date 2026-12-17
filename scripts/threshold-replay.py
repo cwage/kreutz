@@ -37,6 +37,7 @@ from kreutz.vet import line_stack  # noqa: E402
 THRESHOLDS = [5.0, 5.5, 6.0]
 DETAIL = None  # --detail=T: list each reported comet with when it fired at threshold T
 LINK = 3
+MISS = 0       # --miss=K: chains survive K windows without a candidate (live.py --link-miss)
 
 
 def main(paths):
@@ -72,7 +73,7 @@ def main(paths):
           f"{len(rp)} Kreutz reports with points in the span, {len(comets)} comets")
     caught_by = {}
     for thr in THRESHOLDS:
-        fired = sorted(tracks(by_time, thr, LINK), key=lambda tr: tr[LINK - 1]["t"])
+        fired = sorted(tracks(by_time, thr, LINK, MISS), key=lambda tr: tr[LINK - 1]["t"])
         caught, veto_real, false_pages, false_quiet, vetoed = set(), [], 0, 0, 0
         first = {}
         for tr in fired:
@@ -125,4 +126,8 @@ if __name__ == "__main__":
             THRESHOLDS = [float(x) for x in val.split(",")]
         elif opt == "--detail":
             DETAIL = float(val)
+        elif opt == "--miss":
+            MISS = int(val)
+        elif opt == "--link":
+            LINK = int(val)
     main(args)

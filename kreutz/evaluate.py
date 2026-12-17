@@ -155,9 +155,10 @@ def window_thresholds(by_time, threshold, k=CFAR_K):
     return out
 
 
-def tracks(by_time, threshold, link):
+def tracks(by_time, threshold, link, miss=0):
     """Chains of candidates in consecutive windows, each >= its window's
-    threshold (window_thresholds)."""
+    threshold (window_thresholds); with `miss` a chain survives that many
+    windows without a candidate (live.py --link-miss)."""
     times = sorted(by_time)
     thr = window_thresholds(by_time, threshold)
     open_ = []  # chains still growing
@@ -173,7 +174,7 @@ def tracks(by_time, threshold, link):
             steps = (t - last["t"]) / FRAME
             if round(steps) < 1:
                 continue  # an earlier skipped window; keep waiting
-            if round(steps) > 1 + MAX_MISSING:
+            if round(steps) > 1 + MAX_MISSING + miss:
                 done.append(ch)
                 continue
             # across a missing frame the prediction is two frames out
@@ -185,7 +186,10 @@ def tracks(by_time, threshold, link):
                 if d is not None and (bd is None or d <= bd):
                     best, bd = k, d
             if best is None:
-                done.append(ch)
+                if round(steps) <= miss:
+                    grown.append(ch)  # not seen this window: carried to the next
+                else:
+                    done.append(ch)
             else:
                 used.add(best)
                 grown.append(ch + [cands[best]])
