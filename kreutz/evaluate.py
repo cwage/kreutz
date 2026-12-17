@@ -392,10 +392,33 @@ def own_report_xy(t, x, y):
 # late time (2 in the archive) goes to the day before with it, as it did
 # half-way before.
 POINT_SLACK = timedelta(minutes=90)
+# The report's own date (the form's "date") is believed when it puts the
+# points two days or more before that: observations reported late, or
+# archival finds. A new user's Additional Observations of Barraclough's
+# CCOR-1 comet, posted 2026-12-17 and dated 12-15, lie on our track of it
+# of 12-15 09:30-13:45 to a pixel, and dated from the posting were a MISS
+# on 12-17; a C2 report posted 12-17, dated 11-20 (its last point 09:48,
+# after the posting at 07:53), was a MISS on 12-16. A day's difference is
+# the reporter's local date: posted on a US evening, dated that day, its
+# points are UTC times after midnight (118 reports in the archive). 2% of
+# reports (152 of 2673) date themselves two days or more back; one of
+# them was wrong, Barraclough's CCOR-2 comet of 2026-12-15 dated 10-09.
+DATE_BACK = 2
 
 
 def point_times(r):
     """The datetimes of report r's points, in its order."""
+    ts = _posted_times(r)
+    try:
+        day = datetime.strptime(r.get("date") or "", "%Y-%m-%d").date()
+    except ValueError:
+        return ts
+    back = (min(ts).date() - day).days if ts else 0
+    return [t - timedelta(days=back) for t in ts] if back >= DATE_BACK else ts
+
+
+def _posted_times(r):
+    """The report's points dated from its posting alone."""
     posted = datetime.strptime(r["posted_utc"], "%Y-%m-%dT%H:%M:%SZ")
     latest = posted + POINT_SLACK
     tod = [timedelta(hours=int(hhmm[:2]), minutes=int(hhmm[2:])) for hhmm, _, _ in r["points"]]

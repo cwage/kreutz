@@ -2460,3 +2460,20 @@ def test_audit_counts_a_page_cut_short_as_a_failed_fetch(tmp_path, monkeypatch, 
         audit.main()
     assert json.loads((live / "audit.json").read_text())["fetch_failures"] == audit.FETCH_FAILURES
     assert "Sungrazer unreachable" in capsys.readouterr().out
+
+
+def test_point_times_believes_a_date_two_days_back_or_more():
+    D = datetime
+    def rep(posted_utc, date, *hhmm):
+        return {"posted_utc": posted_utc, "date": date, "points": [[h, 0.0, 0.0] for h in hhmm]}
+    # Additional Observations posted two days late: the report's date
+    assert evaluate.point_times(rep("2026-12-17T18:27:58Z", "2026-12-15", "0930", "1345")) == [
+        D(2026, 12, 15, 9, 30), D(2026, 12, 15, 13, 45)]
+    # a day back is the reporter's local date: the posting rules
+    assert evaluate.point_times(rep("2025-05-25T03:33:55Z", "2025-05-24", "0015", "0130")) == [
+        D(2025, 5, 25, 0, 15), D(2025, 5, 25, 1, 30)]
+    # a date after the points (an evening's observations posted the next day): the posting rules
+    assert evaluate.point_times(rep("2026-12-15T19:18:33Z", "2026-12-15", "1500", "2330")) == [
+        D(2026, 12, 14, 15), D(2026, 12, 14, 23, 30)]
+    # no date, or one that doesn't parse
+    assert evaluate.point_times(rep("2026-12-15T19:18:33Z", "", "1500")) == [D(2026, 12, 15, 15)]
