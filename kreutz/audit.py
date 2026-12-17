@@ -64,6 +64,7 @@ nothing. A failure to reach Sungrazer is only reported after three in a row.
 
 import argparse
 import bisect
+import http.client
 import json
 import os
 import subprocess
@@ -463,7 +464,9 @@ def main():
             print(f"[{INSTRUMENT.label}] comets: {e}", flush=True)
     try:
         lines = audit(args.since)
-    except OSError as e:  # Sungrazer resets connections now and then: say so only if it keeps up
+    # Sungrazer resets connections now and then, or cuts a page short
+    # (http.client.IncompleteRead, 2026-12-17): say so only if it keeps up
+    except (OSError, http.client.HTTPException) as e:
         if args.since:
             raise
         st = json.loads(STATE.read_text()) if STATE.exists() else {}

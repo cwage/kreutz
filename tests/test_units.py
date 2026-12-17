@@ -2441,3 +2441,22 @@ def test_audit_keeps_the_windows_searched_past_the_watchers_own(tmp_path, monkey
     assert st["searched"] == ["2026-12-15T08:00:00", "2026-12-15T08:12:00",
                               "2026-12-16T04:24:00", "2026-12-16T04:36:00"]
     assert st["searched_from"] == "2026-12-15T08:00:00"
+
+
+def test_audit_counts_a_page_cut_short_as_a_failed_fetch(tmp_path, monkeypatch, capsys):
+    import http.client
+    import sys
+    from kreutz import audit
+    live = tmp_path / "live"
+    live.mkdir()
+    monkeypatch.setattr(audit, "LIVE", live)
+    monkeypatch.setattr(audit, "STATE", live / "audit.json")
+    monkeypatch.setattr(audit.comets, "write", lambda: None)
+    def cut_short(since=None):
+        raise http.client.IncompleteRead(b"")
+    monkeypatch.setattr(audit, "audit", cut_short)
+    monkeypatch.setattr(sys, "argv", ["audit"])
+    for _ in range(audit.FETCH_FAILURES):
+        audit.main()
+    assert json.loads((live / "audit.json").read_text())["fetch_failures"] == audit.FETCH_FAILURES
+    assert "Sungrazer unreachable" in capsys.readouterr().out
