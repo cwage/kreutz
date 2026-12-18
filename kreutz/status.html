@@ -90,6 +90,12 @@
     <div class="following small" id="offlane"></div>
   </div>
 
+  <div id="shortlist-section">
+    <h2>Shortlist</h2>
+    <div class="meta">Faint tracks on the Kreutz lane, moving with its flow for an hour or more at 5 to 6 sigma: under what the search alerts on, and never paged. Hunters report comets like these hours before the search can be sure; most entries are noise. Look at the animation: a comet is a dot that keeps coming.</div>
+    <div class="small" id="shortlist"></div>
+  </div>
+
   <details id="held">
     <summary id="held-summary"></summary>
     <div class="meta">Followed, but held by a gate (wrong heading, off the lane, no Kreutz orbit, a line through it): never paged unless the follow-up confirms it, and then it moves up. Over 2026-10-24..12-05, 148 of 159 of these came to nothing.</div>
@@ -300,6 +306,16 @@ function fromHist(hist) {
 }
 
 // A decision that wasn't a comet: a veto, or a candidate that came to nothing.
+function shortRow(e) {
+  return `<div class="row">
+    ${e.gif ? `<a href="${e.gif}" target="_blank" rel="noopener"><img src="${bust(e.gif, e.decided_utc)}" alt="animation of ${esc(e.name)}" loading="lazy"></a>` : ''}
+    <div>${instBadge(e)}<span class="badge quiet">shortlist</span> ${e.windows} windows, best ${e.score.toFixed(1)} sigma
+      <div class="meta">${hhmm(e.first)} → ${hhmm(e.last)} (${ago(e.decided_utc)}) · at ${e.x.toFixed(0)},${e.y.toFixed(0)}
+        moving ${e.vx.toFixed(1)},${e.vy.toFixed(1)} px/frame · lane ${e.lane_px} px, flow ${e.flow_deg}° · ${esc(e.name)}</div>
+      ${e.report && e.report.length ? `<div class="meta">${e.report.map(esc).join(' · ')}</div>` : ''}
+    </div></div>`;
+}
+
 function row(hist) {
   const last = hist.at(-1), first = hist[0];
   const extra = last.note ? ` ${esc(last.note)}` : '';
@@ -480,8 +496,9 @@ function render() {
   const running = got.filter(g => g.s);
   if (only && !running.some(g => g.inst.key === only)) only = null;
   SHOWN = running.filter(g => !only || g.inst.key === only);
-  const following = [], recent = [];
+  const following = [], recent = [], shortlist = [];
   for (const {inst, s} of SHOWN) {
+    shortlist.push(...(s.shortlist || []).map(e => rebase(e, inst)));
     const withZ = {...inst, real_z: s.real_z};  // where the instrument's stack reads real (stackcheck.REAL_Z)
     following.push(...s.following.map(f => rebase(f, withZ)));
     recent.push(...s.recent.map(r => rebase(r, inst)));
@@ -537,6 +554,9 @@ function render() {
   $('watching').innerHTML = watching.map(lesser).join('');
   $('off-section').hidden = !off.length;
   $('offlane').innerHTML = off.map(lesser).join('');
+  shortlist.sort((a, b) => b.decided_utc.localeCompare(a.decided_utc));
+  $('shortlist-section').hidden = !shortlist.length;
+  $('shortlist').innerHTML = shortlist.map(shortRow).join('');
   $('held').hidden = !held.length;
   $('held-summary').innerHTML = `<b>${n(held.length, 'held candidate')}</b>: not paged, almost always noise`;
   $('held-rows').innerHTML = held.map(lesser).join('');

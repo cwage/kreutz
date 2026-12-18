@@ -27,7 +27,7 @@ follow() {  # $1 label, $2 container
     if [ -n "$out" ]; then
       since=$(tail -n 1 <<< "$out" | cut -d' ' -f1)
       cut -d' ' -f2- <<< "$out" | grep -v -E 'Warning|warnings.warn|feed error' \
-        | grep -E 'ALERT|CONFIRMED|REJECTED|by position|by orbit|track at .* is |Traceback|Error|error|failed|skipped' \
+        | grep -E 'ALERT|CONFIRMED|REJECTED|SHORTLIST|by position|by orbit|track at .* is |Traceback|Error|error|failed|skipped' \
         | sed "s/^/[$1] /"
     fi
     sleep 30

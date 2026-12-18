@@ -2477,3 +2477,17 @@ def test_point_times_believes_a_date_two_days_back_or_more():
         D(2026, 12, 14, 15), D(2026, 12, 14, 23, 30)]
     # no date, or one that doesn't parse
     assert evaluate.point_times(rep("2026-12-15T19:18:33Z", "", "1500")) == [D(2026, 12, 15, 15)]
+
+
+def test_shortlist_arg_and_same_object():
+    from kreutz import live
+    assert live.shortlist_arg("5.0:4") == (5.0, 4)
+    with pytest.raises(Exception):
+        live.shortlist_arg("5.0")
+    D = datetime
+    e = {"last": "2026-12-17T11:00:00", "x": 812.0, "y": 1488.0, "vx": 0.0, "vy": -4.5}
+    # the same comet four windows on, where its motion carries it: already listed
+    assert live.shortlisted({"x": 812.0, "y": 1470.0}, D(2026, 12, 17, 12, 0), [e])
+    # elsewhere, or long after: not
+    assert not live.shortlisted({"x": 900.0, "y": 1470.0}, D(2026, 12, 17, 12, 0), [e])
+    assert not live.shortlisted({"x": 812.0, "y": 1488.0 - 4.5 * 40}, D(2026, 12, 17, 21, 0), [e])
