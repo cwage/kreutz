@@ -841,12 +841,18 @@ def orbit_long(s):
     return n, thr
 
 
+def cfar_threshold(cands, threshold):
+    """The CFAR rule's threshold for a window's candidates: the base, or
+    the CFAR_K-th best score where that's higher (a disturbed window)."""
+    top = sorted((c["score"] for c in cands), reverse=True)
+    return max(threshold, top[CFAR_K - 1]) if len(top) >= CFAR_K else threshold
+
+
 def cfar(cands, threshold, t, what=""):
     """Constant false-alarm rate (evaluate.window_thresholds): a window
     with many candidates above threshold is a disturbed one, and only its
     CFAR_K best and anything as good stand."""
-    top = sorted((c["score"] for c in cands), reverse=True)
-    thr = max(threshold, top[CFAR_K - 1]) if len(top) >= CFAR_K else threshold
+    thr = cfar_threshold(cands, threshold)
     if thr > threshold:
         print(f"{t:%Y-%m-%d %H:%M}: {len(cands)} {what}candidates, threshold raised to {thr:.1f}",
               file=sys.stderr)
@@ -1618,6 +1624,152 @@ def status(chains, pending, t, recent, now, rendered=lambda name: None,
             "following": following, "recent": decisions, "waiting": waiting}
 
 
+# The shortlist (--shortlist T:L): a second search of the lane at a lower
+# threshold T, its own chains (linked as the search's are, --link-miss and
+# all), and an entry for a chain that reaches L windows moving like a
+# sungrazer (the page gates, no line through it, not yesterday's ghost),
+# not known and not already the search's or the follow-up's. Nothing is
+# paged: the entries are on the status page for a person to look at.
+# Hunters report faint CCOR-2 comets that sit at 4-6 in our stacks for
+# hours, below the search's 6.0: replayed over CCOR-2's 2026-10-01..12-17
+# (threshold-replay.py --miss=1 --link=4), 27 of 48 reported comets are
+# listed at 5.0 against 23 at 6.0, Yang's of 11-26 five hours before his
+# first point, and his and Ruan's of 12-17 at 11:00, three hours before
+# his post; and 3.5 entries a day that weren't reported comets, before
+# the star, stationary and single-frame line vetoes that replay can't run.
+SHORTLIST = LIVE / "shortlist.jsonl"
+SHORTLIST_SHOW = timedelta(hours=36)  # on the status page
+SHORTLIST_SAME_PX = 30.0  # an entry carried along its motion this near a new chain is the same object
+SHORTLIST_SAME_WINDOWS = 24  # for this many windows after its last
+# Tighter than the page gates: the seven CCOR-2 comets alerted and confirmed
+# or reported over 2026-11-22..12-17 lay 39-108 px from the lane and 3-9 deg
+# off its flow. Replayed over 12-14..12-17 (5.0:4) the list had Barraclough's
+# comet at 15:45 on 12-14, 3.5 h before the search's alert (4 px, 2 deg),
+# and Yang's at 11:00 on 12-17 (8 px, 1 deg), with 9 entries that weren't:
+# six 84-183 px out along the coronal rays, three 15-20 deg off the flow.
+# These gates keep both comets and two of the nine.
+SHORTLIST_LANE_PX = 130
+SHORTLIST_FLOW = 12  # deg
+
+
+def shortlist_arg(s):
+    """--shortlist's T:L, as (threshold, windows)."""
+    thr, _, n = s.partition(":")
+    try:
+        thr, n = float(thr), int(n)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected T:L, like 5.0:4, not {s!r}")
+    if n < 2:
+        raise argparse.ArgumentTypeError("L must be at least 2")
+    return thr, n
+
+
+def read_shortlist(since):
+    """The shortlist's entries listed since `since`, oldest first."""
+    if not SHORTLIST.exists():
+        return []
+    out = []
+    for ln in open(SHORTLIST):
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        if e.get("decided_utc", "") >= since.isoformat():
+            out.append(e)
+    return out
+
+
+def shortlisted(c, t, entries):
+    """Is candidate c (at t) an object already on the list: an entry whose
+    motion, carried on from its last window, lands within SHORTLIST_SAME_PX?"""
+    for e in entries:
+        k = (t - datetime.fromisoformat(e["last"])) / FRAME
+        if 0 <= k <= SHORTLIST_SAME_WINDOWS and \
+                np.hypot(e["x"] + e["vx"] * k - c["x"], e["y"] + e["vy"] * k - c["y"]) <= SHORTLIST_SAME_PX:
+            return True
+    return False
+
+
+def shortlist_window(seq, last, t, n, thr, link, miss, sl_chains, chains, pending, field, sun_xy, window_thr):
+    """One window of the shortlist: its search, its chains grown, and an
+    entry for each that reaches `link` windows and holds up. Returns the
+    chains. A window the search's CFAR found disturbed (window_thr, the
+    raised threshold there, else 0) holds the shortlist to that too; it has
+    no CFAR of its own: CCOR-2's windows have 40-80 candidates over 5.0,
+    and the CFAR_K-th of them (5.4-7.0 on 2026-12-17 09:00-11:45) was over
+    Yang's comet in every window that morning."""
+    try:
+        cands = [asdict(c) for c in search(seq, last, n, thr)
+                 if consistent(c.per_frame) and np.hypot(c.vx, c.vy) >= LIVE_SPEED_MIN]
+    except (ValueError, OSError):  # a gap or an unreadable frame: the search skipped it too
+        return sl_chains
+    cands = [c for c in cands if c["score"] >= max(thr, window_thr)]
+    for c in cands:
+        c["time"] = t.isoformat()
+    grown, used, kept = [], set(), []
+    for ch in sl_chains:
+        prev = ch[-1]
+        steps = (t - datetime.fromisoformat(prev["time"])) / FRAME
+        if not 1 <= round(steps) <= 1 + MAX_MISSING + miss:
+            continue
+        for k, c in enumerate(cands):
+            if k not in used and links(prev, c, steps) is not None:
+                used.add(k)
+                grown.append(ch + [c])
+                break
+        else:
+            if round(steps) <= miss:
+                kept.append(ch)
+    sl_chains = grown + kept + [[c] for k, c in enumerate(cands) if k not in used]
+    entries = read_shortlist(t - timedelta(hours=8))
+    for ch in sl_chains:
+        c = ch[-1]
+        if len(ch) != link or c["time"] != t.isoformat():
+            continue
+        if not moves([dict(k, t=datetime.fromisoformat(k["time"])) for k in ch]) or is_known(c, t) \
+                or followed(c, t, pending) or shortlisted(c, t, entries):
+            continue
+        if any(m[-1]["time"] == c["time"] and np.hypot(m[-1]["x"] - c["x"], m[-1]["y"] - c["y"]) <= SHORT_SEP_PX
+               for m in chains):
+            continue  # the search's own chain: it decides
+        px = round(lane_px(field, c["x"], c["y"], seq.shape[0]))
+        flow = round(flow_off(field, c, seq.shape[0]))
+        if not pageworthy(c, sun_xy, px, flow) or px > SHORTLIST_LANE_PX or flow > SHORTLIST_FLOW:
+            continue
+        why = None
+        for check in (same_as_yesterday, line_stack):
+            try:
+                why = check(seq, last, c["x"], c["y"], c["vx"], c["vy"])
+            except Exception:  # a check that can't run lists it
+                why = None
+            if why:
+                break
+        line = line_score(seq, last, c) if LINE_GATE and not why else None
+        if why or (line is not None and line > LINE_SCORE):
+            continue
+        name = f"{t:%Y%m%dT%H%M}_{c['x']:.0f}_{c['y']:.0f}"
+        gif = None
+        try:
+            (LIVE / "shortlist").mkdir(exist_ok=True)
+            animation(seq, ch, LIVE / "shortlist" / f"{name}.gif")
+            gif = f"shortlist/{name}.gif"
+        except Exception as e:  # no picture, still listed
+            print(f"{t:%H:%M} shortlist animation: {e}", file=sys.stderr)
+        off, _ = sunward(c, sun_xy)
+        entry = {"name": name, "decided_utc": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds"),
+                 "first": ch[0]["time"], "last": c["time"], "x": c["x"], "y": c["y"], "vx": c["vx"], "vy": c["vy"],
+                 "score": max(k["score"] for k in ch), "windows": len(ch), "lane_px": px, "flow_deg": flow,
+                 "heading_deg": round(off), "line_score": line, "gif": gif,
+                 "report": form_lines(ch), "track": ch}
+        with open(SHORTLIST, "a") as fh:
+            fh.write(json.dumps(entry) + "\n")
+        entries.append(entry)
+        print(f"SHORTLIST {name}: {len(ch)} windows {ch[0]['time'][11:16]}-{t:%H:%M} at ({c['x']:.0f},{c['y']:.0f}) "
+              f"moving ({c['vx']:+.1f},{c['vy']:+.1f}), best {entry['score']:.1f}, lane {px} px, flow {flow} deg",
+              file=sys.stderr)
+    return sl_chains
+
+
 def write_status(chains, pending, t, reps=None, waiting=None, notify=None):
     p = LIVE / "log.jsonl"
     lines = open(p).readlines() if p.exists() else []
@@ -1633,6 +1785,8 @@ def write_status(chains, pending, t, reps=None, waiting=None, notify=None):
     s = status(chains, pending, t, recent, datetime.now(timezone.utc).replace(tzinfo=None),
                rendered=pictures, files_of=alert_files, reps=reps, waiting=waiting, firsts=first_finds(log))
     s["notify"] = notify  # does this watcher page (--notify)? the audit's digest counts pages only where it does
+    s["shortlist"] = [{k: v for k, v in e.items() if k != "track"}
+                      for e in read_shortlist(datetime.now(timezone.utc).replace(tzinfo=None) - SHORTLIST_SHOW)]
     tmp = LIVE / "status.json.tmp"
     tmp.write_text(json.dumps(s, indent=1))
     tmp.replace(LIVE / "status.json")
@@ -1745,6 +1899,9 @@ def main():
                     help="also run the orbit-constrained search (orbitsearch.py) at threshold T")
     ap.add_argument("--orbit-long", type=orbit_long, metavar="N:T",
                     help="also run the orbit search over N-frame windows at threshold T (e.g. 16:7.0)")
+    ap.add_argument("--shortlist", type=shortlist_arg, metavar="T:L",
+                    help="also search the lane at threshold T and list, unpaged, chains of L windows that move like "
+                         "a sungrazer (e.g. 5.0:4)")
     ap.add_argument("--short", type=orbit_long, metavar="N:T",
                     help="also run the full search over N-frame windows at threshold T (e.g. 4:7.0)")
     ap.add_argument("--off-lane", type=orbit_long, metavar="N:T",
@@ -1774,6 +1931,7 @@ def main():
     # save when it's recent enough to matter.
     started = datetime.now(timezone.utc).replace(tzinfo=None)
     done, chains, pending = load_state(started, span)
+    sl_chains = []  # the shortlist's chains (--shortlist), not saved: a restart starts them again
     if done:
         print(f"resumed: {len(done)} windows searched through {max(done):%Y-%m-%d %H:%M}, "
               f"{len(chains)} open tracks, {len(pending)} follow-ups", file=sys.stderr)
@@ -1877,6 +2035,7 @@ def main():
                 except Exception as e2:
                     print(f"status error: {e2}", file=sys.stderr)
                 continue
+            window_thr = cfar_threshold(cands, args.threshold)  # the shortlist takes the window's verdict too
             cands = cfar(cands, args.threshold, t)
             if args.short:
                 try:
@@ -2131,6 +2290,13 @@ def main():
                             subprocess.Popen(shlex.split(args.notify) + [str(stem.with_suffix(".json"))])
                         except OSError as e:
                             print(f"notify failed: {e}", file=sys.stderr)
+            if args.shortlist:
+                try:
+                    sl_chains = shortlist_window(seq, last, t, args.n, *args.shortlist, args.link_miss,
+                                                 sl_chains, chains, pending, field, sun_xy,
+                                                 window_thr if window_thr > args.threshold else 0.0)
+                except Exception as e:  # the shortlist must never take the watcher down
+                    print(f"{t:%H:%M} shortlist error: {e}", file=sys.stderr)
             try:
                 write_status(chains, pending, t, reps)
             except Exception as e:
