@@ -188,19 +188,33 @@ const span = ms => {
   const m = Math.round(Math.abs(ms) / 60000);
   return m < 90 ? `${m} min` : m < 48 * 60 ? `${(m / 60).toFixed(1)} h` : `${(m / 1440).toFixed(1)} d`;
 };
-// Who was first: the report's posting against when this watcher found the
-// object (its candidate alert), and against when it confirmed it.
-const leadBadge = (k, foundIso, confirmedIso) => {
-  if (!k || !k.posted_utc || !foundIso) return '';
-  const d = utc(k.posted_utc) - utc(foundIso);
+// The earliest report of a comet anywhere: of the reports matched to it by
+// where it is (here, or by sky on another camera), the first posted.
+const earliestReport = ks => ks.filter(k => matched(k) && k.posted_utc)
+  .sort((a, b) => utc(a.posted_utc) - utc(b.posted_utc))[0] || null;
+// a report that says the comet was known already: it entered from another
+// camera, or it adds to the reporter's own earlier report
+const knownKind = k => !!k && /^(Known Comet|Additional Observations|Correction)/i.test(k.kind || '');
+// Who was first: the earliest report of the comet anywhere (`first`, else
+// the one matched here) against when the watchers found the object (its
+// candidate alert), and against when they confirmed it. It measured against
+// the report matched here alone, and "found here 2.0 h before the report"
+// stood on Yang's comet entering C2 on 2026-12-18, reported on CCOR-2 ten
+// hours before: a lead over nobody, and no page, since the comet was known.
+const leadBadge = (k, foundIso, confirmedIso, first) => {
+  const e = earliestReport([k, first]) || k;
+  if (!e || !e.posted_utc || !foundIso) return '';
+  const d = utc(e.posted_utc) - utc(foundIso);
+  const who = `${e.reporter || e.id}${e.telescope ? ` (${e.telescope})` : ''}`;
   let conf = '';
   if (confirmedIso) {
-    const dc = utc(k.posted_utc) - utc(confirmedIso);
-    conf = ` · confirmed here ${span(dc)} ${dc >= 0 ? 'before' : 'after'} the report`;
+    const dc = utc(e.posted_utc) - utc(confirmedIso);
+    conf = ` · confirmed ${span(dc)} ${dc >= 0 ? 'before' : 'after'} it`;
   }
-  return d >= 0
-    ? `<span class="badge lead" title="found here ${hhmm(foundIso)}, report posted ${hhmm(k.posted_utc)}${conf}">found here ${span(d)} before the report</span>`
-    : `<span class="badge lag" title="report posted ${hhmm(k.posted_utc)}, found here ${hhmm(foundIso)}${conf}">reported ${span(d)} before we found it</span>`;
+  const title = `found ${hhmm(foundIso)}; first report ${who}, posted ${hhmm(e.posted_utc)}${conf}`;
+  if (d < 0) return `<span class="badge lag" title="${esc(title)}">reported by ${esc(who)} ${span(d)} before we found it</span>`;
+  if (knownKind(e)) return `<span class="badge plain" title="${esc(title)}">already known: ${esc(e.reporter || '')}'s report is "${esc(e.kind)}"</span>`;
+  return `<span class="badge lead" title="${esc(title)}">found ${span(d)} before anyone reported it</span>`;
 };
 // a thumbnail that opens the lightbox, by mouse or by Enter/Space
 const opener = name => `role="button" tabindex="0" onclick="openBox('${esc(name)}')" `
@@ -302,7 +316,8 @@ function fromHist(hist) {
           frames: Math.max(...hist.map(r => r.frames || 0)) || null,
           history: hist.map(r => ({kind: r.kind, decided_utc: r.decided_utc})),
           found_utc: firstOf('found_utc'), confirmed_utc: firstOf('confirmed_utc'),
-          first_found_utc: firstOf('first_found_utc'), first_confirmed_utc: firstOf('first_confirmed_utc')};
+          first_found_utc: firstOf('first_found_utc'), first_confirmed_utc: firstOf('first_confirmed_utc'),
+          first_report: earliestReport(hist.map(r => r.report).filter(Boolean))};
 }
 
 // A decision that wasn't a comet: a veto, or a candidate that came to nothing.
@@ -335,7 +350,9 @@ const newest = g => g.map(c => c.last).sort().at(-1);
 function comets(records) {
   const by = new Map();
   for (const c of records) {
-    const k = matched(c.report) && c.report.id ? c.report.id : c._key;
+    // one comet seen by several cameras is one card: keyed by its first report anywhere
+    const r = c.first_report && c.first_report.id ? c.first_report : c.report;
+    const k = matched(r) && r.id ? r.id : c._key;
     if (!by.has(k)) by.set(k, []);
     by.get(k).push(c);
   }
@@ -358,6 +375,7 @@ function cometCard(g) {
   // the face: the sighting with pictures followed longest
   const face = [...g].sort((a, b) => (!!b.pictures - !!a.pictures) || ((b.frames || 0) - (a.frames || 0)))[0];
   const k = g.map(c => c.report).find(matched) || null;
+  const first = earliestReport(g.flatMap(c => [c.report, c.first_report]).filter(Boolean));
   const found = g.map(c => c.first_found_utc || c.found_utc).filter(Boolean).sort()[0];
   const conf = g.map(c => c.first_confirmed_utc || c.confirmed_utc).filter(Boolean).sort()[0];
   const group = k && k.group && k.group !== 'Kreutz' ? `<span class="badge plain">${esc(k.group)} group</span>`
@@ -370,7 +388,7 @@ function cometCard(g) {
     <img src="${thumb(face)}" ${face.pictures ? '' : 'class="wide" '}alt="pictures of ${esc(face.name)}" loading="lazy" ${opener(face._key)}>
     <div class="body">
       <div class="title">${esc(g[0].first.slice(0, 10))} · ${k ? link(k, esc(k.reporter || k.id)) : 'no report matched'}</div>
-      <div>${state}${group}${reportedHere(k) ? leadBadge(k, found, conf) : ''}</div>
+      <div>${state}${group}${reportedHere(k) || first ? leadBadge(k, found, conf, first) : ''}</div>
       <div class="meta">${sightings}</div>
     </div></div>`;
 }

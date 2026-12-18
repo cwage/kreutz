@@ -85,6 +85,18 @@ def record(name, hist, files=None, pics=None, gif=True, firsts=None, reports=Non
     found = alert.get("decided_utc") or next((r["decided_utc"] for r in hist if r["kind"] in ("alert", "reported")), None)
     confirmed = conf.get("decided_utc") or next((r["decided_utc"] for r in hist if r["kind"] == "confirmed"), None)
     first_found, first_conf = (firsts or {}).get((known or {}).get("id"), (None, None))
+    # the earliest report of the comet anywhere: what the page's lead badge
+    # measures against (Yang's CCOR-2 report, 10 h before Boonplod's C2 one
+    # that the C2 sighting of 2026-12-18 matched last)
+    named = [dict(r["known"]) for r in hist if r.get("known") and (r["known"].get("how") or r.get("how")) in MATCHED]
+    for k in named:
+        if k.get("id") and not k.get("posted_utc"):
+            k["posted_utc"] = ((reports or {}).get(k["id"]) or {}).get("posted_utc")
+    named = [k for k in named if k.get("posted_utc")]
+    first_report = min(named, key=lambda k: k["posted_utc"]) if named else None
+    if first_report and first_report.get("id"):
+        first_report = {k: first_report.get(k) for k in ("reporter", "id", "telescope", "posted_utc", "kind", "how")} \
+            | {"url": report_url(first_report["id"])}
     last = hist[-1]
     return {
         "name": name, "gif": f"alerts/{name}.gif" if gif else None, "pictures": pics,
@@ -93,7 +105,7 @@ def record(name, hist, files=None, pics=None, gif=True, firsts=None, reports=Non
         "history": [{"kind": r["kind"], "decided_utc": r["decided_utc"]} for r in hist],
         "kind": last["kind"], "where": last.get("where"), "decided_utc": last["decided_utc"],
         "x": hist[0]["x"], "y": hist[0]["y"],
-        "report": known, "found_utc": found, "confirmed_utc": confirmed,
+        "report": known, "first_report": first_report, "found_utc": found, "confirmed_utc": confirmed,
         "first_found_utc": min(filter(None, (first_found, found)), default=None),
         "first_confirmed_utc": min(filter(None, (first_conf, confirmed)), default=None),
         "z": (alert.get("stack") or {}).get("z"), "found_by": alert.get("found_by"),
