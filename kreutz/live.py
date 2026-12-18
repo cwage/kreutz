@@ -1637,7 +1637,6 @@ def status(chains, pending, t, recent, now, rendered=lambda name: None,
 # first point, and his and Ruan's of 12-17 at 11:00, three hours before
 # his post; and 3.5 entries a day that weren't reported comets, before
 # the star, stationary and single-frame line vetoes that replay can't run.
-SHORTLIST = LIVE / "shortlist.jsonl"
 SHORTLIST_SHOW = timedelta(hours=36)  # on the status page
 SHORTLIST_SAME_PX = 30.0  # an entry carried along its motion this near a new chain is the same object
 SHORTLIST_SAME_WINDOWS = 24  # for this many windows after its last
@@ -1666,10 +1665,11 @@ def shortlist_arg(s):
 
 def read_shortlist(since):
     """The shortlist's entries listed since `since`, oldest first."""
-    if not SHORTLIST.exists():
+    path = LIVE / "shortlist.jsonl"  # LIVE at call time: scripts/live-replay.py points it at its own directory
+    if not path.exists():
         return []
     out = []
-    for ln in open(SHORTLIST):
+    for ln in open(path):
         try:
             e = json.loads(ln)
         except ValueError:
@@ -1761,7 +1761,7 @@ def shortlist_window(seq, last, t, n, thr, link, miss, sl_chains, chains, pendin
                  "score": max(k["score"] for k in ch), "windows": len(ch), "lane_px": px, "flow_deg": flow,
                  "heading_deg": round(off), "line_score": line, "gif": gif,
                  "report": form_lines(ch), "track": ch}
-        with open(SHORTLIST, "a") as fh:
+        with open(LIVE / "shortlist.jsonl", "a") as fh:
             fh.write(json.dumps(entry) + "\n")
         entries.append(entry)
         print(f"SHORTLIST {name}: {len(ch)} windows {ch[0]['time'][11:16]}-{t:%H:%M} at ({c['x']:.0f},{c['y']:.0f}) "
