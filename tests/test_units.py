@@ -2322,6 +2322,26 @@ def test_comet_record_covers_the_passage_and_names_the_report():
         ("2026-10-16T10:45:00", "2026-10-16T09:30:00", None)
 
 
+def test_comet_record_keeps_the_earliest_report_anywhere():
+    from kreutz import comets
+    # Yang's comet entering C2 on 2026-12-18: matched by sky to his CCOR-2
+    # report at the alert, then by position to Boonplod's C2 report
+    yang = {"reporter": "Zesheng Yang", "id": "report_zy_20261217091925", "telescope": "CCOR2",
+            "posted_utc": "2026-12-17T14:19:25Z", "kind": "Potential Comet", "how": "sky"}
+    boon = {"reporter": "Worachate Boonplod", "id": "report_wb_20261217212551", "telescope": "C2",
+            "posted_utc": "2026-12-18T02:25:51Z", "kind": "Known Comet Now Entering", "how": "position"}
+    rec = dict(alert="/data/live-c2/alerts/20261218T0024_91_946.json", first="2026-12-18T00:00:34",
+               last="2026-12-18T00:24:34", x=91.0, y=946.0, frames=6)
+    hist = [dict(rec, kind="reported", decided_utc="2026-12-18T00:27:42", known=yang),
+            dict(rec, kind="confirmed", decided_utc="2026-12-18T00:40:51", known=boon)]
+    c = comets.record("20261218T0024_91_946", hist)
+    assert c["report"]["id"] == boon["id"]  # the one matched here, latest
+    assert c["first_report"]["id"] == yang["id"] and c["first_report"]["posted_utc"] == yang["posted_utc"]
+    # a report matched only by time is no first report
+    c = comets.record("x", [dict(rec, kind="alert", decided_utc="2026-12-18T00:27:42", known=dict(yang, how="time"))])
+    assert c["first_report"] is None
+
+
 
 def test_our_own_report_lines_are_in_the_reporters_frame(monkeypatch, tmp_path):
     t = datetime(2026, 12, 10, 13, 36)
