@@ -70,6 +70,7 @@ from kreutz.evaluate import report_points  # noqa: E402
 from kreutz.frames import (BG_FRAMES, BG_SKIP, CADENCE, INSTRUMENT, NOISE_BOX, STAR_FRAMES,  # noqa: E402
                            Sequence, cosmic_rays, frame_paths)
 from kreutz.search import CLIP_SIGMA  # noqa: E402
+from kreutz.reports import collect  # noqa: E402
 from kreutz.shortlist import all_reports  # noqa: E402
 
 HALF = 100      # stack box half-size
@@ -155,6 +156,20 @@ def montage(tiles, labels, cols, path, scale_note=""):
     sheet.save(path)
 
 
+def find_report(rid):
+    """The report from the reports on disk, else fetched from Sungrazer: the
+    disk's are refreshed daily, and a report the audit calls a MISS tonight
+    isn't among them yet (report_nu_20261218193845, a KeyError here)."""
+    r = {r["id"]: r for r in all_reports()}.get(rid)
+    if r:
+        return r
+    day = datetime.strptime(rid.rsplit("_", 1)[-1][:8], "%Y%m%d").date()  # its posting day, the reporter's clock
+    for r in collect(f"{day}", f"{day + timedelta(days=1)}"):
+        if r["id"] == rid:
+            return r
+    sys.exit(f"{rid}: not on disk, nor on Sungrazer's pages for {day}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("report")
@@ -178,7 +193,7 @@ def main():
     bg_n, bg_skip = args.bg, args.bg_skip
     back = max(bg_skip + bg_n, BG_SKIP + STAR_FRAMES)  # frames before each that its maps need
 
-    r = {r["id"]: r for r in all_reports()}[args.report]
+    r = find_report(args.report)
     posted = datetime.strptime(r["posted_utc"], "%Y-%m-%dT%H:%M:%SZ")
     (r, pts, _), = report_points([r], posted.date())
     t0 = pts[0][0]
