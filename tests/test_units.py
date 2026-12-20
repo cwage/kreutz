@@ -488,6 +488,30 @@ def test_notify_is_quiet_about_known_comets():
     assert (title, prio) == ("kreutz CCOR-1: CONFIRMED, report ready", "urgent")
 
 
+def test_escape_ratio_holds_what_no_comet_bound_to_the_sun_can_do(monkeypatch):
+    from kreutz import notify
+    monkeypatch.setattr(live, "INSTRUMENT", INSTRUMENTS["c3"])
+    sx, sy = INSTRUMENTS["c3"].sun_xy
+    t0, t1 = datetime(2026, 12, 20, 1, 42), datetime(2026, 12, 20, 2, 6)  # two C3 frames apart
+    # 300 px below the Sun is 17.5 Rsun, where the escape speed, 148 km/s,
+    # is 2.6 C3 px/frame: a comet at 2 px/frame is 0.76 of it
+    slow = live.escape_ratio_of([(t0, sx, sy + 300), (t1, sx, sy + 296)])
+    assert 0.7 < slow < 0.8
+    # the cosmic-ray chain of 2026-12-20 02:06 ran 13 px/frame there
+    fast = live.escape_ratio_of([(t0, sx, sy + 300), (t1, sx + 3, sy + 274.5)])
+    assert fast > live.ESCAPE_MARGIN and 4.5 < fast < 5.5
+    assert live.escape_ratio_of([(t0, sx, sy + 300), (t0, sx, sy + 290)]) is None  # no time passed
+    assert live.escape_ratio([{"time": t0.isoformat(), "x": sx, "y": sy + 300},
+                              {"time": t1.isoformat(), "x": sx, "y": sy + 296}]) == slow
+    # a held too-fast candidate is quiet, and says why if it's ever confirmed
+    track = [{"time": "2026-12-20T02:06:25", "x": 337.0, "y": 711.0, "vx": 1.5, "vy": -13.0}]
+    d = {"track": track, "paged": False, "too_fast": True, "escape_ratio": 5.2, "other_instruments": []}
+    assert notify.compose(d, "a.json") is None
+    assert "5.2 times the escape speed" in notify.held_because(d)
+    title, lines, prio, _ = notify.compose(dict(d, kind="confirmed", frames=5, note="ok"), "a.confirmed.json")
+    assert prio == "low" and "5.2 times the escape speed" in lines[0]
+
+
 def test_seen_extends_the_track_to_the_last_measurement():
     f = {"track": [{"time": "2026-10-08T22:15:25", "x": 1913.0, "y": 1225.0, "vx": -8.0, "vy": 2.0}],
          "points": [(datetime(2026, 10, 9, 3, 0, 25), 1760.0, 1263.0, 5.0)], "vx": -8.1, "vy": 2.1}
