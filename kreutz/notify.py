@@ -21,7 +21,8 @@ message it had was noise, eleven in five days (2026-11-10..14) and every
 one faded unreported. Nor does a candidate that doesn't move like a sungrazer (the
 file's "paged" false: pointed more than live.PAGE_HEADING off the Sun, or
 slower than the instrument's page_speed, on CCOR-1 fitting no Kreutz
-orbit, "off_orbit", or on CCOR-2 with a line through it, "on_line"; older
+orbit, "off_orbit", or on CCOR-2 with a line through it, "on_line", or
+crossing the sky faster than a comet bound to the Sun can, "too_fast"; older
 files say "near_lane"): the watcher keeps
 following it, and if it's confirmed it gets one low-priority message
 saying why it wasn't paged. Such confirmations had paged urgently, and
@@ -92,6 +93,8 @@ def compose(d, name):
         hint += "; found by the orbit search only"
     elif far and d.get("on_line"):
         hint += f"; a line ran through it as a candidate ({d['line_score']})"
+    elif far and d.get("too_fast"):
+        hint += f"; crosses the sky at {d['escape_ratio']} times the escape speed at its distance from the Sun"
     elif far and d.get("off_orbit"):
         hint += f"; fits no Kreutz orbit ({d['orbit_rms']}\")"
     elif far:
@@ -182,6 +185,8 @@ def held_because(d):
         return "off the Kreutz lane, not paged until it's confirmed"
     if d.get("found_by") == "orbit":
         return "found by the orbit search only"
+    if d.get("too_fast"):
+        return f"crosses the sky at {d['escape_ratio']} times the escape speed at its distance from the Sun"
     if d.get("on_line"):
         return f"a line runs through it ({d['line_score']})"
     if d.get("off_orbit"):

@@ -570,6 +570,59 @@ def sky_place(telescope, x, y, t):
     return float(np.hypot(tx, ty) / RSUN_ARCSEC), float(np.degrees(np.arctan2(ty, tx)))
 
 
+# A comet bound to the Sun moves at most at the escape speed where it is,
+# ESCAPE_KMS / sqrt(r) for r in solar radii. Its distance from the Sun is
+# at least its distance on the sky, and its speed at least its speed across
+# the sky, so its sky speed is at most the escape speed at its sky distance
+# (to the 1-2% the observer is off 1 AU, and for anything near the Sun's
+# distance from us, as every comet these coronagraphs see is). A track
+# crossing the sky faster than ESCAPE_MARGIN times that is particle hits or
+# noise linked across windows, or a CME's blob, and is held like a track
+# off the Kreutz orbit: followed, pictured, paged at confirmation or when
+# its stack reads real over HELD_WINDOWS (motion_ok is the heading and
+# speed gate before this one), not as a candidate. Of C3's seven alerts at
+# "watching" on 2026-12-18..20 it holds four, at 3.3-4.8 times the escape
+# speed (02:06 on the 20th, 13 px/frame where its comets move 1-4: a
+# cosmic-ray streak in one frame), and passes 05:42's, at the field's
+# edge in the comets' way in, at 0.69.
+# Over the archive (scripts/escape-check.py, alerts to 2026-12-20) the
+# comets' own tracks ran at most 1.01 times on C3, CCOR-1 and C2's 0.70,
+# and 1.66 on CCOR-2 (20261023T0330, the search's positions over three
+# windows); C3's false alerts at a median 3.4 times, 74 of 96 past 2; the
+# CCOR-1 satellite of 2026-10-21 07:00, which the archive counts a comet
+# for its confirmation, at 11. Reports past 2 (16 of C3's 310, 5 of C2's
+# 288, 1 of CCOR-1's 139, none of CCOR-2's 89) are typos, mis-clicks,
+# misdated or mislabelled; the smoothest, Miklosey's and Marrone's C3
+# object of 2026-11-25, 1.7-1.9.
+ESCAPE_KMS = 617.7    # km/s: the escape speed at the Sun's surface
+RSUN_KM = 695_700.0   # km: a solar radius, RSUN_ARCSEC at 1 AU
+ESCAPE_MARGIN = 2.0
+
+
+def escape_ratio_of(pts):
+    """A track's speed across the sky over the escape speed at its sky
+    distance from the Sun: pts [(datetime, x, y)] in our frame, the first
+    and the last measured; the distance is the nearer of the two. None
+    where either can't be placed on the sky (sky_place) or no time passed."""
+    (t0, x0, y0), (t1, x1, y1) = pts[0], pts[-1]
+    dt = (t1 - t0).total_seconds()
+    if dt <= 0:
+        return None
+    a, b = sky_place(INSTRUMENT.telescope, x0, y0, t0), sky_place(INSTRUMENT.telescope, x1, y1, t1)
+    if a is None or b is None:
+        return None
+    (r0, p0), (r1, p1) = a, b
+    d = np.hypot(r1 * np.cos(np.radians(p1)) - r0 * np.cos(np.radians(p0)),
+                 r1 * np.sin(np.radians(p1)) - r0 * np.sin(np.radians(p0)))  # solar radii
+    r = max(min(r0, r1), 1.0)
+    return float(d * RSUN_KM / dt / (ESCAPE_KMS / np.sqrt(r)))
+
+
+def escape_ratio(ch):
+    """escape_ratio_of a chain's first and newest windows."""
+    return escape_ratio_of([(datetime.fromisoformat(c["time"]), c["x"], c["y"]) for c in (ch[0], ch[-1])])
+
+
 def _lasco_turned(telescope, t, x, y):
     """Another reporter's LASCO point (x, y) at t, measured on the picture
     as SOHO shows it, turned solar north up (evaluate.lasco_rolled_to_report)."""
@@ -1348,6 +1401,7 @@ def follow_up(seq, last, pending, notify, render=False, chains=(), field=None):
                        "lane_px": f.get("lane_px"), "heading_deg": f.get("heading_deg"), "paged": f.get("paged"),
                        "found_by": f.get("found_by"), "orbit_rms": f.get("orbit_rms"), "off_orbit": f.get("off_orbit"),
                        "line_score": f.get("line_score"), "on_line": f.get("on_line"),
+                       "escape_ratio": f.get("escape_ratio"), "too_fast": f.get("too_fast"),
                        "stack": stack_summary(f)},
                       open(path, "w"), indent=1)
             log("confirmed", seen(f), now, alert=f["alert"], frames=len(f["points"]), note=note,
@@ -1592,6 +1646,7 @@ def status(chains, pending, t, recent, now, rendered=lambda name: None,
             "page_gate": f.get("page_gate"), "flow_deg": f.get("flow_deg"),
             "found_by": f.get("found_by"), "orbit_rms": f.get("orbit_rms"), "off_orbit": f.get("off_orbit"),
             "line_score": f.get("line_score"), "on_line": f.get("on_line"),
+            "escape_ratio": f.get("escape_ratio"), "too_fast": f.get("too_fast"),
             "stack": stack_summary(f), "report_paged": f.get("report_paged"),
             "near_lane": f.get("near_lane"),  # files from before the heading gate
             "decided_utc": f.get("decided_utc"), "confirmed_utc": f.get("confirmed_utc"),
@@ -2206,7 +2261,15 @@ def main():
                     gate = page_gate(px, flow)
                     off, speed = sunward(c, sun_xy)
                     paged = pageworthy(c, sun_xy, px, flow)
-                    motion_ok = paged  # heading and speed alone, before the orbit and line holds
+                    motion_ok = paged  # heading and speed alone, before the escape, orbit and line holds
+                    try:
+                        ratio = escape_ratio(ch)
+                    except Exception as e:  # a check that can't run mustn't hold up an alert
+                        print(f"{t:%H:%M} escape check failed: {e}", file=sys.stderr)
+                        ratio = None
+                    too_fast = ratio is not None and ratio > ESCAPE_MARGIN
+                    if too_fast:
+                        paged = False
                     found_by = "orbit" if all(k.get("found_by") == "orbit" for k in ch) else "off-lane" if off_lane else None
                     # off the lane nothing says a candidate is a comet but lasting: its page waits for the confirmation
                     held = found_by == "off-lane" or (found_by and paged and not args.orbit_pages)
@@ -2243,6 +2306,7 @@ def main():
                          "paged": paged, "page_gate": gate,
                          "found_by": found_by, "orbit_rms": rms, "off_orbit": off_orbit,
                          "line_score": line, "on_line": on_line, "revived": revived,
+                         "escape_ratio": None if ratio is None else round(ratio, 2), "too_fast": too_fast,
                          "stack": st.summary() if st else None, "page": page_kind,
                          "report": block(pts)[0] if len(pts) >= 3 else form_lines(ch)},
                         indent=1))
@@ -2252,6 +2316,7 @@ def main():
                         print(f"{t:%H:%M} animation failed: {e}", file=sys.stderr)
                     quiet = None if paged else "off the Kreutz lane, not paged until it's confirmed" if found_by == "off-lane" \
                         else "found by the orbit search only, not paged" if held \
+                        else f"crosses the sky at {ratio:.1f} times the escape speed at its distance from the Sun, not paged" if too_fast \
                         else f"fits no Kreutz orbit ({rms}\"), not paged" if off_orbit \
                         else f"a line runs through it ({line:.1f}), not paged" if on_line \
                         else f"{px} px off the Kreutz lane at {speed:.1f} px/frame, not paged" if gate == "lane" \
@@ -2280,6 +2345,7 @@ def main():
                                     "heading_deg": round(off), "flow_deg": flow, "paged": paged,
                                     "found_by": found_by, "page_gate": gate,
                                     "orbit_rms": rms, "off_orbit": off_orbit, "line_score": line, "on_line": on_line,
+                                    "escape_ratio": None if ratio is None else round(ratio, 2), "too_fast": too_fast,
                                     "decided_utc": now_utc.isoformat(timespec="seconds"),
                                     "stack": st.to_dict() if st else None, "report_paged": page_kind == "report",
                                     "motion_ok": motion_ok, "held_why": quiet if not paged else None,

@@ -454,6 +454,7 @@ docker compose run --rm -T -w /srv -e PYTHONPATH=/srv -v $PWD/scripts:/srv/scrip
 - `orbit-family.py`: fit orbits to rendered tracks, which is where `orbitsearch.py`'s family comes from
 - `render-report.py`: render along a report's own points, for a comet too faint for `kreutz.render` to follow
 - `line-probe.py`: score alerts for CCOR-2's stray-light streak
+- `escape-check.py`: how fast reports and alerts cross the sky against the escape speed at their distance from the Sun, for `live.ESCAPE_MARGIN`
 
 Containers are CPU-capped (`KREUTZ_CPUS`, default 1.5) with single-threaded
 numeric libraries, so several can run side by side at a predictable load. The
