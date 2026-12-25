@@ -15,6 +15,7 @@ center, moving 0.2-11.3 px/frame within -37..72 deg of straight at it.
 """
 
 from dataclasses import dataclass
+from types import ModuleType
 
 import numpy as np
 from scipy.ndimage import maximum_filter
@@ -180,7 +181,7 @@ def _stack(frames, vel, back, pad, h, w):
     return best, best_v
 
 
-_TORCH = []
+_TORCH: list[ModuleType | None] = []
 
 
 def _torch():
@@ -200,6 +201,13 @@ def search(seq: Sequence, last: int, n: int, threshold: float, off_lane=False):
     the Sun; or with off_lane in the rest of the annulus, moving any way
     (a comet of another group, or of none, comes from anywhere and may be
     leaving)."""
+    return search_levels(seq, last, n, (threshold,), off_lane)[0]
+
+
+def search_levels(seq: Sequence, last: int, n: int, thresholds, off_lane=False):
+    """One shift-and-stack for the main search and its lower shortlist
+    threshold. Apply each cutoff before rounding and deduplicate separately,
+    just as two independent searches would."""
     idx, _ = window_frames(seq, last, n)
     # Steps before the last frame at the true time offsets: CCOR's frames
     # are whole steps apart, LASCO's run at 10.6 minutes for hours at a
@@ -220,7 +228,7 @@ def search(seq: Sequence, last: int, n: int, threshold: float, off_lane=False):
     best /= np.sqrt(len(frames))
     best[~mask] = -np.inf
 
-    peaks = (best >= threshold) & (best == maximum_filter(best, size=9))
+    peaks = (best >= min(thresholds)) & (best == maximum_filter(best, size=9))
     sr, sc = seq.sun_rc()
     sx, sy = seq.rc_to_report(sr, sc)
     out = []
@@ -238,9 +246,10 @@ def search(seq: Sequence, last: int, n: int, threshold: float, off_lane=False):
             per.append(round(float(fr[rr, cc]), 1))
         if np.sum(np.asarray(per) >= FRAME_KEEP) < np.ceil(FRAME_KEEP_FRAC * len(per)):
             continue
-        out.append(Candidate(last, float(x), float(y), float(vx), float(vy),
-                             round(float(best[r, c]), 2), per))
-    return _dedupe(sorted(out, key=lambda c: -c.score))
+        out.append((best[r, c], Candidate(last, float(x), float(y), float(vx), float(vy),
+                                          round(float(best[r, c]), 2), per)))
+    out.sort(key=lambda pair: -pair[1].score)
+    return [_dedupe([c for score, c in out if score >= threshold]) for threshold in thresholds]
 
 
 # Candidates closer than this are one object: a bright source peaks at
@@ -249,7 +258,7 @@ DEDUPE_PX = 10
 
 
 def _dedupe(cands):
-    kept = []
+    kept: list[Candidate] = []
     for c in cands:
         if all(np.hypot(c.x - k.x, c.y - k.y) > DEDUPE_PX for k in kept):
             kept.append(c)

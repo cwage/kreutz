@@ -10,7 +10,9 @@ this convention puts the comet at the center.
 import os
 import warnings
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
+from typing import Protocol, cast
 
 import numpy as np
 from astropy.io import fits
@@ -187,6 +189,45 @@ def _cache_path(raw_path):
     return SIG_CACHE / _cache_key() / f"{t:%Y/%m/%d}" / (Path(raw_path).stem + ".npy")
 
 
+def read_map(path):
+    return flatten(np.load(path).astype(np.float32))
+
+
+def read_raw(path):
+    raw = load(path)[0]
+    return fill_dark(raw) if INSTRUMENT.dark_spots else raw
+
+
+def rolling_reader(reader, n):
+    """Share immutable images between windows until the file changes."""
+    @lru_cache(maxsize=n)
+    def cached(path, inode, mtime_ns, ctime_ns):
+        a = reader(path)
+        a.flags.writeable = False
+        return a
+
+    def read(path):
+        stat = path.stat()
+        return cached(path, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
+
+    return read
+
+
+class WindowCache:
+    """Bounded reuse across polls. Dark spot correction depends only
+    on the raw file. Cache maps only when read back from disk, since
+    newly computed maps haven't been rounded to float16 yet."""
+
+    def __init__(self, longest):
+        # The search asks for the newest two frames before the older
+        # background and star layers. Allow both overlapping windows so
+        # inserting the next image doesn't evict a layer still needed.
+        keep = BG_FRAMES + BG_SKIP + 2
+        raw = self.raw = rolling_reader(read_raw, keep)
+        self.maps = rolling_reader(read_map, min(longest, 16))
+        self.peaks = rolling_reader(lambda p: source_peaks(raw(p)), keep)
+
+
 def fill_dark(raw):
     """`raw` with its sharp dark spots (see DARK_*) replaced by the local
     median; NaNs stay NaN."""
@@ -247,16 +288,51 @@ def sun_pixel(header):
     return float(row - 1), float(col - 1)
 
 
+def source_peaks(raw):
+    """Bright point sources, with each integer peak and its centroid.
+    Only the frame itself is needed. Apply the solar exclusion radius
+    later, since the window's reference header can change between polls."""
+    d = np.nan_to_num(raw)
+    f = gaussian_filter(d, PSF_SIGMA) - gaussian_filter(d, SURROUND_SIGMA)
+    sigma = uniform_filter(np.abs(f), NOISE_BOX) / np.sqrt(2 / np.pi)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z = np.nan_to_num(f / sigma)
+    m = 2 + BORDER
+    pk = (z > STAR_Z) & (z == maximum_filter(z, 7))
+    pk[:m] = pk[-m:] = False
+    pk[:, :m] = pk[:, -m:] = False
+    rows, cols = np.nonzero(pk)
+    yy, xx = np.mgrid[-2:3, -2:3]
+    out = []
+    for r, c in zip(rows, cols):
+        w = np.clip(f[r - 2:r + 3, c - 2:c + 3], 0, None)
+        total = w.sum()
+        if total > 0:
+            out.append((r, c, r + (w * yy).sum() / total, c + (w * xx).sum() / total))
+    return np.array(out).reshape(-1, 4)
+
+
+class Displacement(Protocol):
+    """Star alignment at (row, col) and the quality of its fit."""
+    matched: int
+    rms: float
+
+    def __call__(self, r, c): ...
+
+
 class Sequence:
     """A run of consecutive frames with a lazily built significance map each."""
 
-    def __init__(self, paths):
+    def __init__(self, paths, *, cache=None):
         self.paths = list(paths)
+        self._map_reader = cache.maps if cache else read_map
+        self._raw_reader = cache.raw if cache else read_raw
+        self._peak_reader = cache.peaks if cache else None
         self.times = [frame_time(p) for p in self.paths]
         self._raw = {}
         self._sig = {}
         self._src = {}
-        self._disp = {}
+        self._disp: dict[tuple[int, int], Displacement] = {}
         self.header = load(self.paths[0])[1]
         self.shape = (self.header["NAXIS2"], self.header["NAXIS1"])
         self._sun = None
@@ -271,9 +347,7 @@ class Sequence:
 
     def raw(self, i):
         if i not in self._raw:
-            self._raw[i] = load(self.paths[i])[0]
-            if INSTRUMENT.dark_spots:
-                self._raw[i] = fill_dark(self._raw[i])
+            self._raw[i] = self._raw_reader(self.paths[i])
         return self._raw[i]
 
     def significance(self, i):
@@ -285,7 +359,7 @@ class Sequence:
             return self._sig[i]
         cached = _cache_path(self.paths[i])
         if cached.exists():
-            self._sig[i] = flatten(np.load(cached).astype(np.float32))
+            self._sig[i] = self._map_reader(cached)
             return self._sig[i]
         # Raw frames older than the background window won't be needed again.
         for j in [j for j in self._raw if j < i - BG_SKIP - BG_FRAMES]:
@@ -362,27 +436,10 @@ class Sequence:
         background history is needed."""
         if i in self._src:
             return self._src[i]
-        d = np.nan_to_num(self.raw(i))
-        f = gaussian_filter(d, PSF_SIGMA) - gaussian_filter(d, SURROUND_SIGMA)
-        sigma = uniform_filter(np.abs(f), NOISE_BOX) / np.sqrt(2 / np.pi)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            z = np.nan_to_num(f / sigma)
-        H, W = self.shape
+        peaks = self._peak_reader(self.paths[i]) if self._peak_reader else source_peaks(self.raw(i))
         sr, sc = self.sun_rc()
-        m = 2 + BORDER
-        pk = (z > STAR_Z) & (z == maximum_filter(z, 7))
-        pk[:m] = pk[-m:] = False
-        pk[:, :m] = pk[:, -m:] = False
-        rows, cols = np.nonzero(pk)
-        near_sun = np.hypot(rows - sr, cols - sc) < STAR_MIN_R
-        rows, cols = rows[~near_sun], cols[~near_sun]
-        yy, xx = np.mgrid[-2:3, -2:3]
-        out = []
-        for r, c in zip(rows, cols):
-            w = np.clip(f[r - 2:r + 3, c - 2:c + 3], 0, None)
-            if w.sum() > 0:
-                out.append((r + (w * yy).sum() / w.sum(), c + (w * xx).sum() / w.sum()))
-        self._src[i] = np.array(out).reshape(-1, 2)
+        near_sun = np.hypot(peaks[:, 0] - sr, peaks[:, 1] - sc) < STAR_MIN_R
+        self._src[i] = peaks[~near_sun, 2:]
         return self._src[i]
 
     def _displacement(self, j, i):
@@ -433,12 +490,13 @@ class Sequence:
             k = coef
             return tuple(k[0, a] + k[1, a] * u + k[2, a] * v + k[3, a] * u * u
                          + k[4, a] * u * v + k[5, a] * v * v for a in (0, 1))
-        field.matched = int(keep.sum())
-        field.rms = float(np.std(res[keep]))
-        if field.matched < STAR_MATCHED and INSTRUMENT.source == "lasco":
+        fit = cast(Displacement, field)
+        fit.matched = int(keep.sum())
+        fit.rms = float(np.std(res[keep]))
+        if fit.matched < STAR_MATCHED and INSTRUMENT.source == "lasco":
             return self._modeled_displacement(j, i)
-        self._disp[key] = field
-        return field
+        self._disp[key] = fit
+        return fit
 
     def _modeled_displacement(self, j, i):
         """The star drift from the Sun's motion (lasco.star_drift), for a
@@ -452,9 +510,10 @@ class Sequence:
         def field(r, c, dr=np.float32(vr * days), dc=np.float32(vc * days)):
             zero = np.zeros(np.broadcast(np.asarray(r), np.asarray(c)).shape, np.float32)
             return zero + dr, zero + dc
-        field.matched, field.rms = 0, float("nan")
-        self._disp[(j, i)] = field
-        return field
+        fit = cast(Displacement, field)
+        fit.matched, fit.rms = 0, float("nan")
+        self._disp[(j, i)] = fit
+        return fit
 
     def _star_mask(self, i):
         """Pixels around frame i's confirmed stars: sources that were also

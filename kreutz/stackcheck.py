@@ -52,7 +52,7 @@ REAL_Z = REAL_Z_BY.get(INSTRUMENT.key, 8.0)
 def offsets(n=NULL, null_r=NULL_R, seed=1):
     rng = np.random.default_rng(seed)
     ang = rng.uniform(0, 2 * np.pi, n)
-    dist = rng.uniform(*null_r, n)
+    dist = rng.uniform(null_r[0], null_r[1], n)
     return np.stack([dist * np.cos(ang), dist * np.sin(ang)], axis=1)
 
 
@@ -92,6 +92,16 @@ class Stack:
     @property
     def n(self):
         return len(self.values)
+
+    def tail(self, n):
+        """Last n exposures with the same control paths. Statistics
+        (including removal of each path's peak) are computed afresh."""
+        out = Stack(self.offs, self.r)
+        i = max(0, self.n - n)
+        out.times = self.times[i:]
+        out.values = self.values[i:]
+        out.null = self.null[i:]
+        return out
 
     def _at(self, k):
         """(stack, offsets' mean, offsets' std, beaten) over the first k
@@ -157,8 +167,8 @@ def line_through(track):
     h = np.array([(t - t0).total_seconds() / 3600 for t in ts])
     if len(set(h)) < 2:
         per_h = 3600 / CADENCE.total_seconds()
-        px = (track[-1].get("vx", 0.0) * per_h, track[-1]["x"])
-        py = (track[-1].get("vy", 0.0) * per_h, track[-1]["y"])
+        px = np.array([track[-1].get("vx", 0.0) * per_h, track[-1]["x"]])
+        py = np.array([track[-1].get("vy", 0.0) * per_h, track[-1]["y"]])
     else:
         px = np.polyfit(h, [c["x"] for c in track], 1)
         py = np.polyfit(h, [c["y"] for c in track], 1)

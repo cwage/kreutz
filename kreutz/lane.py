@@ -20,7 +20,7 @@ The band searched is everywhere within BAND_PX of a sample.
 import json
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import numpy as np
 from scipy.ndimage import binary_dilation, maximum_filter
@@ -57,7 +57,7 @@ def field_or_none(shape, when=None):
         return None
 
 
-_SAMPLES = {}
+_SAMPLES: dict[date | None, list] = {}
 
 
 def lane_samples(when=None):
@@ -72,7 +72,8 @@ def lane_samples(when=None):
     file built from one season's archive runs goes stale: CCOR-2's ended
     on 2026-10-16 at -37 deg, and Banach's comet of 2026-11-09 came in at
     -65, outside the sector made from it. Re-read once a day."""
-    key = when.date() if when is not None else None
+    # The archive shortlist passes a date, the live watcher a timestamp.
+    key = when.date() if isinstance(when, datetime) else when
     if key not in _SAMPLES:
         f = INSTRUMENT.lane_samples
         if not f.exists():
@@ -87,15 +88,13 @@ def lane_samples(when=None):
     return _SAMPLES[key]
 
 
-_REPORT_SAMPLES = {}
+_REPORT_SAMPLES: dict[tuple[tuple[str, int], ...], list] = {}
 
 
 def _report_samples():
-    """lanesamples.from_reports() once per state of the report archive: it
-    reads two years of reports and takes a minute or more on LASCO, and
-    the live watcher asks for the lane under two dates at once (today's,
-    and a backfilled frame's) and must not pay that on every call (the C2
-    watcher of 2026-11-10 sat at a full core for hours doing so)."""
+    """Read the archive once per revision. The live watcher asks for
+    the lane under two dates at once (today's and a backfilled frame's).
+    Both can use the same report samples."""
     try:
         sig = tuple(sorted((p.name, p.stat().st_mtime_ns) for p in (DATA / "reports").glob("*.jsonl")))
     except OSError:
@@ -143,7 +142,7 @@ def season_samples(samples, when):
 # ORBIT_TAU apart that puts the comet in the search annulus on the day.
 ORBIT_TAU = np.arange(2.0, 96.01, 0.5) / 24  # days before perihelion
 ORBIT_FRAME_DAYS = 3  # a CCOR frame this near the date gives its WCS (the roll turns under a degree a day)
-_ORBIT = {}
+_ORBIT: dict[tuple[date, int], list] = {}
 
 
 def _sky_to_report(when):
@@ -361,7 +360,7 @@ def lane_search(seq: Sequence, last: int, n: int, threshold: float, field: Field
     idx, back = window_frames(seq, last, n)
     H, W = seq.shape
     # frames by how many steps before the last they are; None where missing
-    frames = [None] * n
+    frames: list[np.ndarray | None] = [None] * n
     for i, b in zip(idx, back):
         s = seq.significance(i)
         frames[b] = np.clip(np.nan_to_num(s, nan=0.0), -CLIP_SIGMA, CLIP_SIGMA)
@@ -379,11 +378,12 @@ def lane_search(seq: Sequence, last: int, n: int, threshold: float, field: Field
             per = np.zeros((len(br), len(present)), np.float32)
             col = 0
             for k in range(n):  # k steps before the last frame
-                if frames[k] is not None:
+                frame = frames[k]
+                if frame is not None:
                     ir, ic = np.round(pr).astype(int), np.round(pc).astype(int)
                     ok = (ir >= 0) & (ir < H) & (ic >= 0) & (ic < W)
                     v = np.zeros(len(br), np.float32)
-                    v[ok] = frames[k][ir[ok], ic[ok]]
+                    v[ok] = frame[ir[ok], ic[ok]]
                     acc += v
                     per[:, col] = v
                     col += 1
