@@ -63,7 +63,15 @@ def known_of(hist):
 
 def is_comet(hist):
     """Was this alert a comet: matched to a report by where it is, or
-    confirmed by the follow-up and not rejected afterwards."""
+    confirmed by the follow-up and not rejected afterwards. A person's
+    verdict (kreutz.verdict, records "by": "person") has the last word:
+    not-comet takes it off however it got on, and restore leaves it to the
+    watcher's own records again. Nothing rejected a confirmation once it was
+    made, so a star confirmed on CCOR-1 on 2026-12-24 sat among the comets."""
+    said = [r for r in hist if r.get("by") == "person"]
+    if said and said[-1]["kind"] == "rejected":
+        return False
+    hist = [r for r in hist if r.get("by") != "person"]
     kinds = [r["kind"] for r in hist]
     if (known_of(hist) or {}).get("how") in MATCHED:
         return True

@@ -401,13 +401,16 @@ function cometCard(g) {
     : g.some(c => c.found_by === 'off-lane') ? '<span class="badge plain">off the Kreutz lane</span>' : '';
   const state = g.some(confirmedOne) ? '<span class="badge confirmed">confirmed</span>'
     : '<span class="badge plain">sighted, not confirmed</span>';
+  // no report from anyone, anywhere: our own confirmation is all there is
+  // (a star confirmed on CCOR-1 on 2026-12-24 sat here as a comet)
+  const alone = !k && !first ? `<span class="badge hint" title="No Sungrazer report matches it on any camera. Look before counting it; kreutz.verdict ${esc(face.name)} not-comet takes it off.">only we saw it</span>` : '';
   const sightings = g.map(c => `<div><a href="#${esc(c._key)}" onclick="openBox('${esc(c._key)}'); return false">${esc(c._inst.label)}</a>
     ${short(c.first)} → ${short(c.last).slice(c.first.slice(0, 10) === c.last.slice(0, 10) ? 6 : 0)}${c.frames ? ` · ${c.frames} frames` : ''} · ${fate(c)}</div>`).join('');
   return `<div class="comet">
     <img src="${thumb(face)}" ${face.pictures ? '' : 'class="wide" '}alt="pictures of ${esc(face.name)}" loading="lazy" ${opener(face._key)}>
     <div class="body">
       <div class="title">${esc(g[0].first.slice(0, 10))} · ${k ? link(k, esc(k.reporter || k.id)) : 'no report matched'}</div>
-      <div>${state}${group}${reportedHere(k) || first ? leadBadge(k, found, conf, first) : ''}</div>
+      <div>${state}${alone}${group}${reportedHere(k) || first ? leadBadge(k, found, conf, first) : ''}</div>
       <div class="meta">${sightings}</div>
     </div></div>`;
 }
@@ -617,7 +620,7 @@ function render() {
     + `<button class="${picsOnly ? '' : 'on'}" onclick="setPicsOnly(false)">every sighting (${all.length})</button>`;
   const dates = past.map(c => c.first).sort();
   $('comets-note').textContent = all.length
-    ? `Every comet the watchers have confirmed or matched to a Sungrazer report since ${dates[0] ? dates[0].slice(0, 10) : '?'}, newest first. Click a picture for the animations.`
+    ? `Every comet the watchers have confirmed or matched to a Sungrazer report since ${dates[0] ? dates[0].slice(0, 10) : '?'}, newest first. Click a picture for the animations. "Only we saw it" marks one no report backs: our confirmation is all there is, and kreutz.verdict takes a false one off.`
     : 'No archive yet: kreutz.comets writes it for each instrument (the audit loop does every half hour).';
   $('comets').innerHTML = (picsOnly ? withPics : all).map(cometCard).join('');
 

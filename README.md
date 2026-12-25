@@ -183,6 +183,7 @@ Modules, each with usage in its docstring:
 | `kreutz.notify` | post an alert or confirmation to an ntfy topic (the watcher's `--notify`) |
 | `kreutz.page` | write the one status page over every instrument's watcher, `data/index.html`, and `data/mark.html`, a frame player for circling things in a render (`mark.html?dir=render-ccor2/<name>/style-soft/field`) |
 | `kreutz.comets` | write the watcher's archive of past comets, `comets.json` in its live directory, for the status page's Comets tab (the audit loop does it every half hour) |
+| `kreutz.verdict` | a person's verdict on one alert: `NAME not-comet "why"` takes a false comet off the Comets tab, `NAME restore` puts it back (both kept in `log.jsonl`) |
 | `kreutz.sync` | pull everything on the instrument's real-time feed to disk, beyond the hours the watcher needs (`--loop` to keep up) |
 | `kreutz.lanesamples` | lane samples for `lane.py` from archive runs: the windows of tracks matching the instrument's Kreutz reports |
 
@@ -501,6 +502,17 @@ its animations, and the address then names the comet
 `log.jsonl`; `kreutz.audit` calls it on every run, so beside the audit
 loop the tab is at most half an hour behind, and a comet decided since
 then is taken from `status.json`.
+A card no Sungrazer report backs on any camera is marked "only we saw
+it": the follow-up's confirmation is all there is, and it can confirm on a
+star (CCOR-1, 2026-12-24) or a ghost. Look, and take a false one off:
+
+```sh
+KREUTZ_INSTRUMENT=ccor1 docker compose run --rm -T kreutz kreutz.verdict 20261224T2330_236_167 not-comet "a star coming out from behind the field stop"
+```
+
+The verdict is a record in `log.jsonl` ("by": "person", with the reason)
+and `comets.json` is rewritten at once; `restore` undoes it. It changes
+nothing the watcher does.
 
 ```
 docker compose up -d web     # then http://localhost:8000/
