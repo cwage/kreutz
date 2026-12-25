@@ -248,10 +248,9 @@ is written with the report block ready for Sungrazer's form.
   don't persist (the comet of 2026-11-09 01:45 fit no family orbit and
   stacked to z 31 over the morning). One REPORT per object; a confirmation
   after it is a quiet page with the measured block.
-- Nothing for a candidate that passed the page gates but whose stack is
-  still weak (`watching` on the status page): it pages REPORT if it gets
-  there. Its low "no action" page was noise (eleven in five days, every
-  one faded unreported).
+- A candidate with a weak stack stays silent by default. On CCOR-2,
+  `--review-pages` selects some of these for a visual check. Follow-up
+  can still produce a REPORT.
 - Nothing for a comet matched to somebody's report in the same instrument,
   at any stage; the status page shows it with the report. On LASCO that
   includes a comet one of our other watchers saw at the same place on the
@@ -279,7 +278,129 @@ The status page shows each followed object's stack. `KREUTZ_URL` in `.env`
 (where `data/` is served) makes a page open the watcher's status page when
 tapped.
 
-**Gates.** A candidate that doesn't move like a sungrazer, pointed more than
+#### Early visual review on CCOR-2
+
+For a GPU watcher with the full search, two orbit windows, a faint
+shortlist and visual review enabled, use this launch command.
+
+```sh
+KREUTZ_INSTRUMENT=ccor2 docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm -d kreutz kreutz.live --n 8 --threshold 6.0 --link-miss 1 --orbit-threshold 6.0 --orbit-long 16:7.0 --shortlist 5.0:4 --review-pages --notify "python -m kreutz.notify" --render
+```
+
+**REVIEW** asks for a visual check at normal priority. The first two GIF
+panels show raw and filtered frames in UTC. Look for a compact spot
+between the ticks as the background moves. The ticks are predictions in
+report coordinates. The fixed panel aligns those same exposures, requires
+at least 75% coverage at each pixel and drops each pixel's brightest
+sample. A bright spot there needs checking in the individual frames.
+
+On the dashboard, **Inspect frames** opens a fixed patch of sky without
+ticks. Play it or step with the arrow keys. Switch between filtered
+images, differences from the median of these frames, and raw frames.
+Pause and click where you see the object. Each click gives the full
+image coordinates for that exposure. Marks stay in the tab until a
+reload. The viewer lives beside the GIF as a standalone HTML file and
+works offline. Check current reports and verify the motion before filing.
+
+The built-in notifier
+[uploads the GIF to the configured ntfy server](https://docs.ntfy.sh/publish/#attach-local-file).
+It falls back to text if the file is missing or the server rejects the
+attachment. Omit `--review-pages` for the ordinary quiet shortlist.
+Omit `--notify` to record the selections locally without sending.
+
+- `--link-miss 1` lets a track survive one weak window. `--shortlist 5.0:4`
+  lists tracks that reach four linked windows at the lower threshold,
+  with their own GIFs in `data/live-ccor2/shortlist/`.
+- A review needs motion within 130 pixels and normally 12 degrees of the
+  lane, a compatible speed, a stack z of at least 3 after dropping the
+  brightest frame, and no known match or outstanding report from another
+  camera. The watcher checks for stars, stationary sources, ghosts and
+  streaks. One trial orbit must fit the predicted path at the first,
+  middle and last contributing exposures within 6 pixels RMS.
+- For an eight-frame shortlist, two consecutive windows can qualify
+  early if both score at least 5 with the same velocity and all nine
+  exposures contribute. The stack uses a common velocity with a fitted
+  intercept so rounding the endpoints does not change the slope.
+- With the shortlist and `--orbit-threshold` enabled, review also tests
+  two consecutive six-frame orbit stacks. Each must reach 5.5, one must
+  reach 6, and all seven exposures must show signal. An orbit pair
+  can use the usual 20-degree flow limit.
+- Both pair checks require at least 1 in every frame of each window,
+  a prediction error of at most 1.5 pixels between windows and a combined
+  stack that beats all 200 offset paths. The overlapping windows share
+  most of their frames. A pair can only request inspection. It never
+  confirms a comet or supplies a report block.
+- In a quiet window, an eight-frame peak scoring at least 5 but below
+  the main threshold of 6 can qualify with **four earlier exposures**.
+  At least seven of the eight samples must reach 1, and all must be
+  positive. The same velocity must work over twelve consecutive frames
+  with a peak of at least 1 within two pixels in each. The four earlier
+  frames, the eight search frames and all twelve together must reach z
+  of 1.5, 3 and 3.5 respectively. Each path loses its brightest sample
+  separately in each test. Both the eight and twelve must beat all 200
+  offset paths. The orbit tolerance tightens to 4 pixels RMS and the flow
+  limit is 20 degrees. The log retains one detection and no report block.
+
+The z scores compare a stack to nearby paths. Selection across many
+positions and velocities makes them unsuitable as discovery probabilities.
+The [60-day replay](notes/faint-comet-misses.md#how-often-the-watcher-would-ask-for-a-look)
+selected 15 reviews. The notes also give processing times and examples
+of faint objects the watcher missed.
+
+Reviews are recorded on the alert or in `shortlist.jsonl`. A restart
+resumes pending shortlist tracks with compatible settings. Catch-up
+windows more than an hour behind the newest available image are searched
+silently for REVIEW. An alert for a reviewed track can still trigger an
+urgent REPORT.
+
+On a main-search alert the watcher also looks for a possible second
+sighting. A report from the same camera more than 12 and up to 36 hours
+earlier may fit the same orbit template within 8 pixels RMS. The dashboard
+links the earlier report for comparison. If this would have been an urgent
+REPORT, the notifier sends the evidence and positions at normal priority
+with **check earlier report**. This hint alone never assigns an identity
+or silences a notification.
+
+In this mode the watcher also checks the local frame directory every five
+seconds between its usual two-minute feed polls. If a separate
+`kreutz.sync` finishes downloading a frame first, the watcher can use it
+immediately. This adds no feed requests. With no separate sync the watcher
+still fetches its own frames. Neither path can help before a file arrives.
+
+Review mode reuses up to 19 cleaned frames and 16 significance maps across
+windows (525 MiB of image data on CCOR-2). It also reuses bright source
+positions, checking the distance from the Sun again for each window.
+Replacing a file invalidates its entry. The lower shortlist and main
+threshold share a single velocity search while keeping their own candidate
+lists.
+
+#### Early visual review on LASCO C2
+
+The four-frame C2 watcher has its own opt-in check. It can run without
+the lower-threshold shortlist.
+
+```sh
+KREUTZ_INSTRUMENT=c2 docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm -d kreutz kreutz.live --n 4 --threshold 5.5 --review-pages --notify "python -m kreutz.notify" --render
+```
+
+In a busy window the main search usually keeps only the ten strongest
+peaks. If a peak in the next ten scores at least 5.5 and links to two
+consecutive retained peaks, the watcher checks that path on **five more
+exposures**. The path stays fixed. Each part needs signal on at least
+five exposures and a stack z of at least 3 after dropping its brightest
+sample. Each must also beat all 200 nearby paths. The track must be
+within 40 pixels of the lane and 30 degrees of its flow.
+
+A REVIEW shows when the added exposures end. The listed track position
+is for the last search window, with solar north up. The GIF captions
+and **Inspect frames** clicks use the pixels on SOHO's displayed image.
+The five later frames can support visual inspection. They do not count
+as a confirmation or supply a report block. See the
+[C2 replay](notes/faint-comet-misses.md#checking-five-later-exposures-on-c2).
+
+#### Page gates
+
+A candidate that doesn't move like a sungrazer, pointed more than
 20 degrees off straight at the Sun or slower than the instrument's floor (4
 px/frame on CCOR-1, 2.5 on CCOR-2), is not paged until it's confirmed:
 it's still written, followed, pictured and shown on the status page as
@@ -326,8 +447,7 @@ passage has grown by a quarter (each render redoes the whole passage, so a
 comet followed for 100 frames is remade about every 6 hours). Renders run
 at the lowest CPU priority.
 A comet somebody has already reported gets the same files, follow-up and
-pictures, logged as `reported` rather than `alert`; the notification for it
-is a single low-priority one at the confirmed stage.
+pictures. The watcher logs it as `reported` and keeps the notifier quiet.
 Before anything is raised the track is vetted in the raw frames: dropped as
 a star if it moves with the star drift, as stationary if it doesn't move,
 as off-lane if its motion runs more than 45 degrees from the Kreutz
@@ -360,8 +480,10 @@ and leads with one line: whether there is anything to report.
 - **Comets in view**: confirmed by the follow-up, paged REPORT, or
   matched to a report by where it is. Only an unreported one of these is
   orange.
-- **Watching**: passed the page gates, stack still weak. It moves up if
-  it pages; most fade within the hour.
+- **Watching** and **Shortlist** show faint candidates. REVIEW marks
+  those selected for a visual check. The top of the dashboard links to
+  the animation and fixed field for an hour after selection, or until
+  a matching report is found.
 - **Held candidates**, folded away: held by a page gate, so never paged
   unless confirmed. Over 2026-10-24..12-05, 148 of 159 came to nothing
   (`scripts/alert-outcomes.py`), and each used to get the same orange
@@ -384,9 +506,9 @@ then is taken from `status.json`.
 docker compose up -d web     # then http://localhost:8000/
 ```
 
-The audit runs on its own alongside the watchers, every half hour for
-every instrument with one, and once a day sends the day's verdicts and
-page count to the ntfy topic at low priority:
+The audit runs every half hour for every instrument with a watcher.
+The daily digest writes verdicts and counts of accepted messages to
+`data/audit-digest.txt`.
 
 ```sh
 docker compose run --rm -d --name kreutz-audit kreutz kreutz.audit --loop --digest 13:00
@@ -398,7 +520,7 @@ error or stopped container, flags a watcher whose `status.json` goes 45
 minutes without an update, and runs the audit too (harmless alongside
 the loop: a verdict is said once wherever it's first seen).
 
-Chains under three windows are mostly noise and appear only as a count.
+Apart from the early review checks above, chains under three windows appear only as a count.
 With `--keep-days N`, frames and significance maps more than N days old are
 deleted (about 1.6 GB a day otherwise accumulates); alerts, logs and renders
 are kept, and a pruned day comes back with `kreutz.fetch`. Frames share a
@@ -424,6 +546,58 @@ and a chain that sits where a follow-up predicts its object is not
 alerted again. `kreutz.score` later compares each alert with the reports
 that appeared and prints the lead or lag in minutes. Submitting a report is
 always a person's job.
+
+#### How much time was there to inspect a candidate?
+
+Use a local report archive covering the interval and later follow-up
+reports. The time range is UTC with an exclusive end.
+
+```sh
+KREUTZ_INSTRUMENT=ccor2 docker compose run --rm -T kreutz kreutz.score --leads --since 2026-12-01 --until 2026-12-20
+```
+
+Positive minutes mean earlier than the first matched post. The table
+shows detection, the first decision at each stage, and the first server
+receipt for that stage. “From review alone” counts objects for which the
+only actionable decision before the first post was a visual review.
+`pages.jsonl` records successful requests from
+`kreutz.notify`. A receipt can't tell when a phone displayed the message.
+Older logs and replays have no receipts. The old `paged` field records
+which gates passed. A silent candidate that fades can now be LOST in the
+audit, while a visual check alone is REVIEW.
+
+The decision fraction compares distinct matched first posts. The receipt
+fraction only includes objects with receipts. For a CCOR-2 match based
+on sky position alone, the other camera's last observation must be
+within 12 hours of the track. Direct position and orbit matches take
+precedence. Unmatched Kreutz reports can include duplicates and
+observations in feed gaps. Late posts
+have at least a day between the last reported exposure and the post.
+An unmatched review is a cost to inspect and may still turn out to be
+real. Use a continuous interval of at least a day for review rates.
+
+To reproduce a decision offline, choose a fresh output directory. With
+`--as-of` the replay uses local frame arrival times and only reports
+published by each poll. The lane uses dated samples and reports from
+before that UTC day. The default clock advances at each two-minute
+poll. On CCOR-2 add `--mirrored` with
+`--review-pages` to model a separate sync writing frames between
+those polls. The watcher checks locally every five seconds. Add
+`--elapsed` to either mode to count the processing time on your machine,
+including startup. Cached maps can save considerable time. For a timing
+test, use `--raw-from 2026-12-17T09:45` to rebuild maps from that exposure
+onward. The replay reads older cached maps and writes new maps under its
+own output directory. Use original file times. Replays cannot reproduce
+report edits, network delays or delivery. They reject notification,
+rendering and pruning options.
+
+```sh
+KREUTZ_INSTRUMENT=ccor2 docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm -T -v "$PWD/scripts:/srv/scripts:ro" kreutz scripts.live-replay --as-of --mirrored --from 2026-12-17T09:00 --to 2026-12-17T14:22 --out /data/replay/dec17 --args "--n 8 --threshold 6.0 --link-miss 1 --orbit-threshold 6.0 --orbit-long 16:7.0 --shortlist 5.0:4 --review-pages"
+```
+
+```sh
+KREUTZ_INSTRUMENT=ccor2 docker compose run --rm -T kreutz kreutz.score --leads --since 2026-12-17T09:00 --until 2026-12-17T14:22 --live-dir /data/replay/dec17
+```
 
 To compare the old and new orbit grids on the reports' positions alone,
 run the coverage check. The RMS distance measures geometry. Brightness,

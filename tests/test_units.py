@@ -1596,7 +1596,8 @@ def test_orbit_match_ties_a_report_to_a_track_a_day_later(monkeypatch):
     monkeypatch.setattr(orbitsearch, "sky_points",
                         lambda pts, inst=None: ([p[0] for p in pts], [p[1] for p in pts], [p[2] for p in pts]))
     monkeypatch.setattr(orbitsearch, "_where", lambda inst=None: "l1")
-    e = orbit.Elements(T=datetime(2026, 10, 25, 16, 0), node=12.0,
+    perihelion = datetime(2026, 10, 25, 16, 0)
+    e = orbit.Elements(T=perihelion, node=12.0,
                        peri=orbitsearch.PERI_A + orbitsearch.PERI_B * 12.0, i=orbitsearch.INCLINATION)
 
     def path(e, start, n):
@@ -1605,11 +1606,20 @@ def test_orbit_match_ties_a_report_to_a_track_a_day_later(monkeypatch):
         return list(zip(times, tx, ty))
     report = path(e, datetime(2026, 10, 24, 7, 45), 6)  # reported in the morning
     track = path(e, datetime(2026, 10, 25, 0, 15), 12)  # followed from after midnight
-    other = path(replace(e, T=e.T + timedelta(hours=6)), datetime(2026, 10, 24, 20, 15), 5)  # the next comet along
+    other = path(replace(e, T=perihelion + timedelta(hours=6)), datetime(2026, 10, 24, 20, 15), 5)  # the next comet along
     best, rms = orbitsearch.orbit_of(track)
     assert rms < 60
     assert orbitsearch.joint_rms(best, track, report) < orbitsearch.SAME_RMS
     assert orbitsearch.joint_rms(best, track, other) > orbitsearch.SAME_RMS
+    # For an early review we have only two detections. The longer arc
+    # from this camera can seed the same test in the other direction.
+    pair = [dict(t=t, x=x, y=y) for t, x, y in track[-2:]]
+    prior = {"group": "Kreutz"}
+    earlier = (prior, report, report[-1][0])
+    assert live.on_reported_orbit(pair, [earlier]) is prior
+    assert live.on_reported_orbit(pair[-1:], [earlier]) is prior
+    assert live.on_reported_orbit(pair, [(prior, other, other[-1][0])]) is None
+    assert live.on_reported_orbit(pair, [(prior, report[:2], report[1][0])]) is None
 
 
 def test_a_ccor_point_east_of_the_sun_is_a_negative_longitude(monkeypatch):
@@ -1636,7 +1646,8 @@ def test_orbit_match_across_instruments(monkeypatch):
     monkeypatch.setattr(orbitsearch, "sky_points",
                         lambda pts, inst=None: ([p[0] for p in pts], [p[1] for p in pts], [p[2] for p in pts]))
     monkeypatch.setattr(orbitsearch, "INSTRUMENT", INSTRUMENTS["ccor1"])
-    e = orbit.Elements(T=datetime(2026, 10, 24, 6, 0), node=13.0,
+    perihelion = datetime(2026, 10, 24, 6, 0)
+    e = orbit.Elements(T=perihelion, node=13.0,
                        peri=orbitsearch.PERI_A + orbitsearch.PERI_B * 13.0, i=orbitsearch.INCLINATION)
 
     def path(e, start, n, where):
@@ -1648,7 +1659,7 @@ def test_orbit_match_across_instruments(monkeypatch):
     best, rms = orbitsearch.orbit_of(track)
     assert rms < 60
     assert orbitsearch.joint_rms(best, track, report, INSTRUMENTS["ccor2"]) < 60
-    later = path(replace(e, T=e.T + timedelta(hours=6)), datetime(2026, 10, 23, 5, 45), 6, "l1")
+    later = path(replace(e, T=perihelion + timedelta(hours=6)), datetime(2026, 10, 23, 5, 45), 6, "l1")
     assert orbitsearch.joint_rms(best, track, later, INSTRUMENTS["ccor2"]) > orbitsearch.SAME_RMS
 
 
@@ -1727,7 +1738,7 @@ def test_a_skipped_window_still_follows_up_its_frame(monkeypatch, tmp_path):
             return times[-1].replace(tzinfo=timezone.utc) if tz else times[-1]
 
     class Seq:
-        def __init__(self, paths):
+        def __init__(self, paths, *, cache):
             self.times, self.shape = times, (8, 8)
 
         def sun_rc(self):
@@ -1754,10 +1765,11 @@ def test_a_skipped_window_still_follows_up_its_frame(monkeypatch, tmp_path):
     monkeypatch.setattr(live, "datetime", Now)
     monkeypatch.setattr(live, "LIVE", tmp_path)
     monkeypatch.setattr(live.page, "write", lambda: None)
-    monkeypatch.setattr(live, "load_state", lambda now, span: (set(), [], [{"alert": "a.json"}]))
+    monkeypatch.setattr(live, "load_state", lambda now, span, shortlist=None: (set(), [], [{"alert": "a.json"}]))
     monkeypatch.setattr(live, "save_state", lambda *a, **k: None)
     monkeypatch.setattr(live, "sync", lambda since: 0)
     monkeypatch.setattr(live, "frame_paths", lambda a, b: [f"f{k}" for k in range(len(times))])
+    monkeypatch.setattr(live, "frame_time", lambda p: times[int(p[1:])])
     monkeypatch.setattr(live, "Sequence", Seq)
     monkeypatch.setattr(live, "lane_field", lambda now: None)
     monkeypatch.setattr(live, "build_field", lambda shape, when=None: None)
@@ -1787,7 +1799,7 @@ def test_a_window_that_lands_late_is_searched_but_not_one_from_before_the_state(
             return now.replace(tzinfo=timezone.utc) if tz else now
 
     class Seq:
-        def __init__(self, paths):
+        def __init__(self, paths, *, cache):
             self.times, self.shape = [times[int(p[1:])] for p in paths], (8, 8)
 
         def sun_rc(self):
@@ -1811,10 +1823,11 @@ def test_a_window_that_lands_late_is_searched_but_not_one_from_before_the_state(
     monkeypatch.setattr(live, "datetime", Now)
     monkeypatch.setattr(live, "LIVE", tmp_path)
     monkeypatch.setattr(live.page, "write", lambda: None)
-    monkeypatch.setattr(live, "load_state", lambda now, span: (set(done), [], []))
+    monkeypatch.setattr(live, "load_state", lambda now, span, shortlist=None: (set(done), [], []))
     monkeypatch.setattr(live, "save_state", lambda *a, **k: None)
     monkeypatch.setattr(live, "sync", lambda since: 0)
     monkeypatch.setattr(live, "frame_paths", lambda a, b: [f"f{k}" for k, t in enumerate(times) if a <= t <= b])
+    monkeypatch.setattr(live, "frame_time", lambda p: times[int(p[1:])])
     monkeypatch.setattr(live, "Sequence", Seq)
     monkeypatch.setattr(live, "lane_field", lambda now: None)
     monkeypatch.setattr(live, "build_field", lambda shape, when=None: None)
@@ -1967,17 +1980,21 @@ def test_audit_digest_collects_the_day(tmp_path):
         "[CCOR-2] FALSE? 20261106T1300_1_2: alert 11-06 13:00, then faded 13:20",
         "[CCOR-1] FALSE? 20261106T1330_3_4: alert 11-06 13:30, paged, then faded 14:00",
         "[LASCO C2] OK report_b Y Kreutz"]
-    # the log's "paged" means the page gates passed; it's a page only where the watcher notifies
-    assert audit.pages_since(since, [("ccor1", live)]) == {"CCOR-1": (1, None)}  # no status.json yet
-    assert audit.digest(since, now, log, [("ccor1", live)])[1][0].endswith("1 passed the gates CCOR-1 (no pager)")
+    # The gates and even --notify don't say a message went out.
+    assert audit.pages_since(since, [("ccor1", live)]) == {}
     (live / "status.json").write_text(json.dumps({"notify": True}))
-    assert audit.pages_since(since, [("ccor1", live)]) == {"CCOR-1": (1, True)}
+    assert audit.pages_since(since, [("ccor1", live)]) == {}
+    (live / "pages.jsonl").write_text(
+        json.dumps({"accepted_utc": "2026-11-06T13:35:03", "review": True}) + "\n"
+        + json.dumps({"accepted_utc": "2026-11-06T14:10:08", "review": False}) + "\n"
+        + json.dumps({"accepted_utc": "2026-11-06T11:00:01", "review": False}) + "\n")
+    assert audit.pages_since(since, [("ccor1", live)]) == {"CCOR-1": (2, 1)}
     title, lines = audit.digest(since, now, log, [("ccor1", live)])
-    assert lines[0] == "11-06 13:00 to 11-07 13:00 UTC: 1 page CCOR-1"
+    assert lines[0] == "11-06 13:00 to 11-07 13:00 UTC: 2 pages CCOR-1 (1 REVIEW)"
     assert lines[1:] == ["[CCOR-1] FALSE? 20261106T1330_3_4: alert 11-06 13:30, paged, then faded 14:00",
                          "[LASCO C2] OK report_b Y Kreutz"]  # the unpaged FALSE? cost nothing: left out
     _, lines = audit.digest(datetime(2026, 11, 8), datetime(2026, 11, 9), log, [("ccor1", live)])
-    assert lines == ["11-08 00:00 to 11-09 00:00 UTC: no pages", "no reports to judge, nothing taken back"]
+    assert lines == ["11-08 00:00 to 11-09 00:00 UTC: no recorded pages", "no reports to judge, nothing taken back"]
 
 
 def test_audit_digest_goes_to_a_file_not_ntfy(tmp_path, monkeypatch):

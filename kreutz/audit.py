@@ -13,10 +13,11 @@ watcher has searched is matched against the watcher's decisions
 for Kreutz reports, back along the lane), or by the watcher's own match
 to the report. A verdict line is printed when one is new or has changed:
 
-    OK      an alert, confirmation, 'reported' or ended object matched it,
-            or an alert that paged: the alert did its job even if the
+    OK      a confirmation, 'reported' or ended object matched it,
+            or a report-ready alert: the alert did its job even if the
             follow-up let go afterwards (the comet of 2026-11-02: paged
             at 10:32, faded at 12:01, reported from that page at 18:29)
+    REVIEW  selected for early inspection, no stronger decision yet
     LOST    only unpaged alerts matched, and the follow-up dropped them all
             (faded or rejected): a reported comet the watcher let go
     VETO    only decisions that threw it away matched (star, off-lane, ...)
@@ -111,7 +112,63 @@ def names_report(rec, rid):
 
 
 def _stem(path):
-    return Path(path).stem.replace(".confirmed", "")
+    return Path(path).stem.removesuffix(".confirmed").removesuffix(".report")
+
+
+def records(path):
+    """Read an append-only log, skipping a partial last line."""
+    if path.exists():
+        with path.open() as fh:
+            for line in fh:
+                try:
+                    yield json.loads(line)
+                except ValueError:
+                    continue
+
+
+def decisions(directory, *, include_quiet=False):
+    """Watcher decisions, including selected shortlist entries and any
+    ntfy receipts. An alert's 'paged' records the gates, not a send.
+    Older logs kept the stack verdict only in the alert's own file."""
+    accepted: dict[str, str] = {}
+    for p in records(directory / "pages.jsonl"):
+        accepted.setdefault(p["file"], p["accepted_utc"])
+    log = list(records(directory / "log.jsonl"))
+    log.extend(dict(e, kind="shortlist") for e in records(directory / "shortlist.jsonl")
+               if e.get("review") or include_quiet)
+    for rec in log:
+        kind = rec["kind"]
+        if kind == "shortlist":
+            file = f"shortlist/{rec['name']}.json"
+        elif rec.get("alert") and kind in ("alert", "confirmed", "report"):
+            suffix = "" if kind == "alert" else "." + kind
+            file = f"alerts/{_stem(rec['alert'])}{suffix}.json"
+            if "page" not in rec and kind != "report" and (directory / file).exists():
+                d = json.loads((directory / file).read_text())
+                if isinstance(d, dict):
+                    if kind == "confirmed":
+                        rec["page"] = "report" if (not d.get("known") and not d.get("report_paged")
+                                                   and (d.get("paged") or d.get("found_by") == "orbit"
+                                                        or d.get("on_line"))) else None
+                    elif "page" in d:
+                        rec["page"] = d["page"]
+        else:
+            continue
+        rec["accepted_utc"] = accepted.get(file)
+    return sorted(log, key=lambda r: r["decided_utc"])
+
+
+def action(rec):
+    """Earliest stage worth inspecting, even for a replay without a pager."""
+    if rec.get("known"):
+        return None
+    if rec.get("review"):
+        return "review"
+    if rec["kind"] == "report" or rec.get("page") == "report":
+        return "report"
+    if rec["kind"] == "alert" and "page" not in rec and rec.get("paged"):
+        return "candidate"  # pre-stack alert
+    return None
 
 
 def candidates(log, live):
@@ -133,11 +190,15 @@ def judge(r, pts, cands, fate, newest, field=None):
             if (rec and names_report(rec, r["id"])) or _known_by_position(tr, [(r, pts)], field)]
     kinds = {k for k, _ in hits}
     fates = [fate.get(_stem(rec["alert"]), k) for k, rec in hits if rec and rec.get("alert")]
-    if kinds & {"confirmed", "ended", "reported"} or set(fates) & {"confirmed", "ended", "reported"}:
+    if (kinds | set(fates)) & {"confirmed", "ended", "reported", "report"}:
         return "OK", hits
+    actions = {action(rec) for _, rec in hits if rec and "kind" in rec}
+    if actions & {"report", "candidate"}:
+        return "OK", hits
+    if "review" in actions:
+        return "REVIEW", hits
     if "alert" in kinds:
-        paged = any(rec.get("paged") for k, rec in hits if k == "alert")
-        return ("LOST" if not paged and fates and all(f in ("faded", "rejected") for f in fates) else "OK"), hits
+        return ("LOST" if fates and all(f in ("faded", "rejected") for f in fates) else None), hits
     if kinds & {"following", "open chain"}:
         return None, hits
     if kinds:
@@ -147,7 +208,7 @@ def judge(r, pts, cands, fate, newest, field=None):
     return None, hits
 
 
-RANK = {"OK": 0, None: 1, "LOST": 2, "VETO": 3, "MISS": 4}  # best first; None is still open
+RANK = {"OK": 0, "REVIEW": 1, None: 2, "LOST": 3, "VETO": 4, "MISS": 5}  # best first
 
 
 def timing(hits, r, pts):
@@ -159,20 +220,48 @@ def timing(hits, r, pts):
         return ""
     first = min(datetime.fromisoformat(rec["first"]) for rec in recs)
     decided = min(datetime.fromisoformat(rec["decided_utc"]) for rec in recs)
-    lead = (pts[0][0] - first).total_seconds() / 3600
-    out = f"ours from {first:%H:%M}, theirs {pts[0][0]:%H:%M} ({lead:+.1f} h)"
+    hours = (pts[0][0] - first).total_seconds() / 3600
+    out = f"ours from {first:%H:%M}, theirs {pts[0][0]:%H:%M} ({hours:+.1f} h)"
     posted = r.get("posted_utc")
     if posted:
         told = datetime.fromisoformat(posted.rstrip("Z"))
         out += f"; decided {decided:%H:%M}, posted {told:%H:%M} ({(told - decided).total_seconds() / 3600:+.1f} h)"
+        out += "; " + lead(recs, told)
     return out
+
+
+def lead(recs, posted):
+    """First decision and first receipt at each stage. A later REPORT
+    receipt says nothing about delivery of an earlier REVIEW."""
+    stages: dict[str, list] = {}
+    for rec in sorted(recs, key=lambda r: r["decided_utc"]):
+        kind = action(rec)
+        if kind:
+            stages.setdefault(kind, []).append(rec)
+    if not stages:
+        return "no review or report page selected"
+
+    def stamp(iso):
+        t = datetime.fromisoformat(iso)
+        if t.tzinfo:
+            t = t.astimezone(timezone.utc).replace(tzinfo=None)
+        if posted is None:
+            return f"{t:%H:%M}"
+        return f"{t:%H:%M} ({(posted - t).total_seconds() / 60:+.0f} min)"
+
+    parts = []
+    for kind, records in stages.items():
+        accepted = min((r["accepted_utc"] for r in records if r.get("accepted_utc")), default=None)
+        sent = f"ntfy accepted {stamp(accepted)}" if accepted else "no ntfy receipt"
+        parts.append(f"{kind} ready {stamp(records[0]['decided_utc'])}, {sent}")
+    return " / ".join(parts)
 
 
 def false_alerts(log, matched=()):
     """{alert stem: its records} for alerts that faded or were rejected
     with no report matched to them, by the watcher or (`matched`, alert
     stems) by this audit."""
-    by = {}
+    by: dict[str, list] = {}
     for r in log:
         if r.get("alert"):
             by.setdefault(_stem(r["alert"]), []).append(r)
@@ -245,7 +334,7 @@ def audit(since=None):
     done = sorted(datetime.fromisoformat(t) for t in live["done"])
     if not done:
         return []
-    log = [json.loads(ln) for ln in open(LIVE / "log.jsonl")] if (LIVE / "log.jsonl").exists() else []
+    log = decisions(LIVE)
     newest = max(done)
     # The watcher keeps only its recent windows; the audit, every 30 min,
     # keeps them all (SEARCHED_KEEP) to tell an outage from a miss.
@@ -270,7 +359,8 @@ def audit(since=None):
                 rp[r["id"]] = (r, pts)
     gone = retracted(reps)
     rp = {k: v for k, v in rp.items() if k not in gone}
-    judged, matched_by = {}, {}
+    judged = {}
+    matched_by: dict[str, str] = {}
     for rid, (r, pts) in rp.items():
         if pts[-1][0] < start or pts[0][0] > newest:
             continue  # seen while the watcher wasn't searching
@@ -282,12 +372,12 @@ def audit(since=None):
                 matched_by.setdefault(_stem(rec["alert"]), rid)
     revived_too(matched_by)
     matched = set(matched_by)
-    by_stem = {}
+    by_stem: dict[str, list] = {}
     for rec in log:
         if rec.get("alert"):
             by_stem.setdefault(_stem(rec["alert"]), []).append(rec)
     root = amended(rp)
-    best = {}
+    best: dict[str, str] = {}
     for rid, (verdict, _) in judged.items():
         fam = root.get(rid, rid)
         if fam not in best or RANK[verdict] < RANK[judged[best[fam]][0]]:
@@ -317,13 +407,11 @@ def audit(since=None):
                    f"at ({pts[0][1]:.0f},{pts[0][2]:.0f})->({pts[-1][1]:.0f},{pts[-1][2]:.0f}): {detail}"
                    + (f"; {when}" if when else ""))
     out += unflag(flagged, matched_by)
-    pages = pager()
     for name, hist in false_alerts(log, matched).items():
         if name in flagged or datetime.fromisoformat(hist[-1]["decided_utc"]) < start:
             continue
         flagged.append(name)
-        gated = any(h.get("paged") for h in hist)  # passed the page gates; a page only where the watcher notifies
-        cost = (", paged" if pages else ", passed the page gates") if gated else ""
+        cost = ", paged" if any(h.get("accepted_utc") for h in hist) else ""
         out.append(f"FALSE? {name}: alert {hist[0]['decided_utc'][5:16]}{cost}, then {hist[-1]['kind']} "
                    f"{hist[-1]['decided_utc'][11:16]} {hist[-1].get('note') or ''}".rstrip())
     if not since:
@@ -375,31 +463,26 @@ def logged_since(since, log=LOG):
     return out
 
 
-def pages_since(since, dirs=None):
-    """{instrument label: (alerts that passed the page gates, whether the
-    watcher pages)} decided at `since` or later, from each watched
-    instrument's log.jsonl (`dirs`: [(key, live dir)])."""
+def pages_since(since, dirs=None, until=None):
+    """{instrument label: (messages accepted by ntfy, reviews among them)}.
+    This includes follow-up pages and excludes silent decisions. No
+    receipts are assumed for older logs or custom notification commands."""
     out = {}
     for key, d in (dirs if dirs is not None else watched()):
-        p = d / "log.jsonl"
-        n = 0
-        for ln in (open(p) if p.exists() else []):
-            r = json.loads(ln)
-            if r.get("kind") == "alert" and r.get("paged") and datetime.fromisoformat(r["decided_utc"]) >= since:
-                n += 1
-        if n:
-            out[INSTRUMENTS[key].label] = (n, pager(d))
+        pages = [p for p in records(d / "pages.jsonl")
+                 if since <= datetime.fromisoformat(p["accepted_utc"]) < (until or datetime.max)]
+        if pages:
+            out[INSTRUMENTS[key].label] = (len(pages), sum(bool(p.get("review")) for p in pages))
     return out
 
 
 def digest(since, now, log=LOG, dirs=None):
-    """(title, lines) for the day's ntfy message: how many alerts paged
-    (or, on a watcher that doesn't notify, passed the page gates), then
+    """(title, lines) for the daily file: how many messages ntfy accepted, then
     every verdict and NOT FALSE line said since `since`, and the FALSE?
     ones that paged (the others cost nothing)."""
-    pages = pages_since(since, dirs)
-    head = ", ".join(f"{n} page{'s' if n != 1 else ''} {lab}" if notifies
-                     else f"{n} passed the gates {lab} (no pager)" for lab, (n, notifies) in pages.items()) or "no pages"
+    pages = pages_since(since, dirs, now)
+    head = ", ".join(f"{n} page{'s' if n != 1 else ''} {lab}" + (f" ({reviews} REVIEW)" if reviews else "")
+                     for lab, (n, reviews) in pages.items()) or "no recorded pages"
     said = [ln for ln in logged_since(since, log) if "FALSE?" not in ln or ", paged" in ln]
     lines = [f"{since:%m-%d %H:%M} to {now:%m-%d %H:%M} UTC: {head}"] + said[:DIGEST_LINES]
     if len(said) > DIGEST_LINES:

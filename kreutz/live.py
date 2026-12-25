@@ -50,6 +50,14 @@ alert for anything else lists such reports as a hint. A LASCO track
 where one of our other watchers saw a reported comet, at the same place
 on the sky at about the same time, is that comet ("by sky", sighted).
 
+--review-pages selects promising weak tracks for a visual check on CCOR-2.
+On C2 it checks a missed first window against five later exposures.
+Each REVIEW is distinct from a REPORT and leaves follow-up unchanged.
+With both --shortlist and --orbit-threshold, it also checks short arcs
+that follow a trial orbit and are visible in all seven contributing frames.
+For an eight-frame shortlist a pair can qualify early if the same
+velocity wins twice with signal in all nine frames. A single weak
+window needs supporting signal in four earlier exposures outside it.
 --notify CMD runs CMD with the alert's .json path appended, e.g.
 --notify "python -m kreutz.notify" to post to an ntfy topic (notify.py);
 it's the command's job to be quiet about known comets, and about
@@ -161,23 +169,26 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 from PIL import Image
 
-from . import DATA, orbit, page
+from . import DATA, orbit, page, review as visual_review
 from .instrument import CURRENT as INSTRUMENT, INSTRUMENTS
-from .evaluate import (CFAR_K, FRAME, LINK_DV, lasco_rolled_to_report, links, matches, measures_rolled, moves,
-                       other_kreutz, own_report_xy,
-                       report_points)
+from .evaluate import (CFAR_K, FRAME, LINK_DV, MATCH_PX, OTHER_KINDS, lasco_rolled_to_report, links, matches,
+                       measures_rolled, moves, other_kreutz, own_report_xy, report_points, retracted)
 from .lane import _sky_to_report, build_field, flow_at, in_lane, lane_px, off_flow
 from .reports import _fetch, parse, report_url
-from .frames import BG_FRAMES, BG_SKIP, CADENCE, L1B, SIG_CACHE, STAR_FRAMES, Sequence, frame_paths
+from .frames import (BG_FRAMES, BG_SKIP, CADENCE, L1B, SIG_CACHE, STAR_FRAMES, Sequence, WindowCache,
+                     frame_paths, frame_time)
 from .report import MIN_POINTS, RESIDUAL_PER_FRAME, block, fit, inliers, measure
-from .search import MAX_MISSING, R_MIN, consistent, search
-from .shortlist import FRAME_COLS, FRAME_ROWS, _known_by_position
-from .orbitsearch import FAMILIES, SAME_RMS, SEP_PX as ORBIT_SEP_PX, family_rms, joint_rms, orbit_of, orbit_search
+from .review import C2_LATER, TICK_GUESS, TICK_SEEN, display_tile, tile
+from .search import MAX_MISSING, R_MIN, consistent, search, search_levels
+from .shortlist import FRAME_COLS, FRAME_ROWS, KNOWN_HOURS, _known_by_position
+from .orbitsearch import (FAMILIES, SAME_RMS, SEP_PX as ORBIT_SEP_PX, family_rms, joint_rms, orbit_of, orbit_search,
+                          search_family, trial_rms)
 from .stackcheck import REAL_Z, Stack, line_through, span as stack_span, stack as stack_along
 from .vet import STAR_MATCH, STATIONARY, follow, line_like, line_stack, same_as_yesterday, through_line
 
 FEED = INSTRUMENT.feed
 POLL_S = 120
+LOCAL_CHECK_S = 5
 # Live alerts need a body that's clearly moving. The two false alerts of
 # 2026-10-06 08:30 were blips at 1.1 and 1.5 px/frame; 10 of 172 CCOR-1
 # comet reports (Jul-Aug 2025, Jul-Oct 2026) were slower than 2 when first
@@ -234,6 +245,47 @@ def sync(since):
     Returns how many were new."""
     from .sync import listing, pull  # (sync imports this module)
     return pull(sorted(listing(since)))
+
+
+def frame_polls(span, mirrored=False):
+    """Yield the visible archive after each feed poll. In review mode,
+    also wake for new local files from kreutz.sync. Only poll the network
+    again at the normal interval, even if the mirror delivers a batch."""
+    def clock():
+        return datetime.now(timezone.utc).replace(tzinfo=None)
+
+    while True:
+        try:
+            new = sync(clock() - span + timedelta(hours=1))
+        except Exception as e:
+            print(f"{clock():%H:%M} feed error: {e}", file=sys.stderr)
+            if not mirrored:
+                time.sleep(POLL_S)
+                continue
+            new = 0  # the mirror can still have delivered usable frames
+        now = clock()
+        paths = frame_paths(now - span, now)
+        yield now, paths
+        if not mirrored:
+            if not new:
+                time.sleep(POLL_S)
+            continue
+        seen = set(paths)
+        due = clock() + timedelta(seconds=POLL_S)
+        while (left := (due - clock()).total_seconds()) > 0:
+            time.sleep(min(LOCAL_CHECK_S, left))
+            now = clock()
+            if now >= due:
+                break
+            # sync.pull publishes by atomic rename. frame_paths ignores
+            # partial downloads, and also handles midnight and late arrivals.
+            try:
+                paths = frame_paths(now - span, now)
+            except OSError:
+                continue
+            if not seen.issuperset(paths):
+                seen.update(paths)
+                yield now, paths
 
 
 def prune(keep_days, now, roots=None):
@@ -325,7 +377,7 @@ def latest_reports():
         return None  # the site hiccups; treat as unknown and let a human check
 
 
-_FIELD = {}
+_FIELD: dict = {}
 
 
 def lane_field(when):
@@ -353,6 +405,10 @@ def reported_by(track, t, reps):
     track in the evening. Of several that fit (a comet gets additional
     observations), the earliest posted: that's who found it."""
     track = [dict(c, t=datetime.fromisoformat(c["time"])) for c in track]
+    short = INSTRUMENT.key == "ccor2" and 1 <= len(track) <= 2
+    if short:
+        gone = retracted(reps)
+        reps = [r for r in reps if r["id"] not in gone and r.get("kind") != "Retracting Report"]
     candidates = report_points(reps, t.date())
     theirs = [(r, pts, inst) for inst in OTHER_CCOR for r, pts, posted in report_points(reps, t.date(), inst)]
     fits = by_orbit(track, candidates, theirs) if ORBIT_MATCH else None
@@ -363,10 +419,38 @@ def reported_by(track, t, reps):
     fits += [(r, "position") for r, pts, posted in rest
              if matches(track, pts) or (len(pts) >= 2
                                         and _known_by_position(track, [(r, pts)], lane_field(t)) is not None)]
+    if short:
+        earlier = on_reported_orbit(track, candidates)
+        if earlier:
+            fits.append((earlier, "orbit"))
     if not fits:
         return None
     r, how = min(fits, key=lambda f: f[0]["posted_utc"])
+    return report_match(r, how)
+
+
+def report_match(r, how):
     return {k: r.get(k) for k in ("reporter", "id", "telescope", "posted_utc", "kind", "group")} | {"how": how}
+
+
+def entering_at(t, x, y, vx, vy, reps):
+    """A measured LASCO point close to a published entry on this camera.
+    A single position is common for 'Known Comet Now Entering'. On Dec 10
+    the 13:26 C2 measurement reached the 13:36 position within a pixel,
+    but recheck() only saw that measurement after the confirmation went out.
+    Use only a direct match within one cadence here, never a time-only guess."""
+    if INSTRUMENT.source != "lasco" or not reps:
+        return None
+    rows = [r for r in reps if r.get("kind") == "Known Comet Now Entering"
+            and r.get("telescope") == INSTRUMENT.telescope and r.get("points")]
+    if not rows:
+        return None
+    gone = retracted(reps)
+    point = dict(t=t, x=x, y=y, vx=vx, vy=vy)
+    for r, pts, _ in sorted(report_points(rows, t.date()), key=lambda row: row[2]):
+        if r["id"] not in gone and matches([point], [p for p in pts if abs(p[0] - t) <= FRAME]):
+            return report_match(r, "position")
+    return None
 
 
 # A straight line from a report's points is a loose test. It can't reach
@@ -456,10 +540,60 @@ PASSAGE = timedelta(hours=INSTRUMENT.passage)  # a Kreutz comet stays in the fie
 OWN_BEFORE = timedelta(hours=36)
 
 
+def possible_return(ch, reps):
+    """An earlier CCOR-2 report worth checking before filing. On Nov 3
+    the broader trials recovered Yang's Nov 2 comet beyond the reach of
+    the position matcher. A common template is a hint only. Never set
+    'known', suppress a page or claim a match in the score on this basis."""
+    if not reps or INSTRUMENT.key != "ccor2" or len(ch) < 3:
+        return None
+    own = [(datetime.fromisoformat(c["time"]), c["x"], c["y"]) for c in (ch[0], ch[len(ch) // 2], ch[-1])]
+    first = own[0][0]
+    try:
+        gone = retracted(reps)
+        candidates = report_points(reps, (first - timedelta(days=1)).date())
+        for r, pts, posted in sorted(candidates, key=lambda row: row[2]):
+            if (r["id"] in gone or r.get("group") != "Kreutz" or r.get("kind") not in OTHER_KINDS
+                    or posted >= first or len({t for t, _, _ in pts}) < 2):
+                continue
+            pts = sorted(pts)
+            if not timedelta(hours=KNOWN_HOURS) < first - pts[-1][0] <= OWN_BEFORE:
+                continue
+            # Keep the two arcs comparably weighted on a long report.
+            if len(pts) > 3:
+                pts = [pts[0], pts[len(pts) // 2], pts[-1]]
+            rms = min(trial_rms(pts + own, search_family()), default=float("inf"))
+            if rms <= MATCH_PX:
+                return report_match(r, "trial") | {"rms_px": round(rms, 2)}
+    except Exception as e:
+        print(f"prior report check failed: {e}", file=sys.stderr)
+    return None
+
+
+def on_reported_orbit(track, candidates):
+    """One or two detections can't seed orbit_of. Use a longer measured arc
+    from this camera and test our positions against it. On Nov 29 at 06:00
+    the comet reported on Nov 28 was past the position matcher's reach,
+    but the joint fit was 47 arcsec. Keep the ordinary position test too."""
+    own = [(c["t"], c["x"], c["y"]) for c in track]
+    for r, pts, posted in sorted(candidates, key=lambda row: row[2]):
+        if len(pts) < 3 or r.get("group") not in (None, "Kreutz"):
+            continue
+        if not own[0][0] - OWN_BEFORE <= max(t for t, _, _ in pts) <= own[-1][0]:
+            continue
+        try:
+            best = orbit_of(pts)
+            if best and best[1] < SAME_RMS and joint_rms(best[0], pts, own) < SAME_RMS:
+                return r
+        except Exception as e:
+            print(f"review orbit match: {e}", file=sys.stderr)
+    return None
+
+
 def own_reports(reps, t_first, t_last):
     """This camera's Kreutz reports (not retracted) whose newest point is
     within OWN_BEFORE before t_first up to t_last, in other_kreutz's form."""
-    from .evaluate import OTHER_KINDS, point_times, retracted
+    from .evaluate import point_times
     gone = retracted(reps)
     out = []
     for r in reps or []:
@@ -489,20 +623,32 @@ def matched_report(track, reps, held=False):
     found = reported_by(track, t_last, reps)
     if found or not held:
         return found
+    first = datetime.fromisoformat(track[0]["time"])
+    horizon = timedelta(hours=KNOWN_HOURS)
+
+    def close_in_time(o):
+        # The sky tolerance grows with time. On Nov 3 it accepted both
+        # older CCOR-2 comets and a C2 comet 16 h later, hundreds of C2
+        # pixels off the orbit. Apply the same limit on either side of
+        # a CCOR-2 track. The orbit and direct matches above still stand.
+        if INSTRUMENT.key != "ccor2" or not o.get("last_utc"):
+            return True
+        return first - horizon <= datetime.fromisoformat(o["last_utc"]) <= t_last + horizon
+
     # this camera's own report of a comet we lost for a day and found again:
     # too long ago for reported_by's extrapolation, but its place on the sky
     # says (Ruan's C3 comet of 2026-11-11, back in our C3 25 h after his last
     # point, read UNREPORTED)
-    mine = [o for o in own_reports(reps, datetime.fromisoformat(track[0]["time"]), t_last) if sky_agrees(o, track)]
+    mine = [o for o in own_reports(reps, first, t_last) if close_in_time(o) and sky_agrees(o, track)]
     if mine:
         return dict(min(mine, key=lambda o: o["posted_utc"]), how="position")
-    others = other_kreutz(reps, datetime.fromisoformat(track[0]["time"]), t_last + PASSAGE)
+    others = other_kreutz(reps, first, t_last + PASSAGE)
     # another camera's report whose comet is where ours is, by sky position
     # (how "sky"), before one that only falls in the time window ("time");
     # one whose comet is elsewhere isn't offered at all (the status page
     # called Ruan's comet in CCOR-2 "maybe" his C3 comet, "same time, not by
     # position", when the two agreed on the sky to 0.1 deg)
-    judged = [(sky_agrees(o, track), o) for o in others]
+    judged = [(sky_agrees(o, track), o) for o in others if close_in_time(o)]
     for verdict, how in ((True, "sky"), (None, "time")):
         fits = [o for v, o in judged if v is verdict]
         if fits:
@@ -1207,7 +1353,8 @@ def extend_stack(f, seq, last, px, py, notify):
     path = f["alert"].replace(".json", ".report.json")
     summary = st.summary()
     json.dump({"kind": "report", "track": f["track"], "report": lines, "note": note, "frames": len(f["points"]),
-               "other_instruments": f["others"], "known": None, "decided_utc": now.isoformat(timespec="seconds"),
+               "other_instruments": f["others"], "possible_return": f.get("possible_return"),
+               "known": None, "decided_utc": now.isoformat(timespec="seconds"),
                "lane_px": f.get("lane_px"), "heading_deg": f.get("heading_deg"), "paged": True,
                "found_by": f.get("found_by"), "orbit_rms": f.get("orbit_rms"), "off_orbit": f.get("off_orbit"),
                "line_score": f.get("line_score"), "on_line": f.get("on_line"), "stack": summary,
@@ -1215,11 +1362,7 @@ def extend_stack(f, seq, last, px, py, notify):
                "confirmed": bool(f.get("confirmed"))}, open(path, "w"), indent=1)
     log("report", seen(f), now, alert=f["alert"], frames=len(f["points"]), note=why)
     print(f"REPORT {path} ({why})", flush=True)
-    if notify:
-        try:
-            subprocess.Popen(shlex.split(notify) + [path])
-        except OSError as e:
-            print(f"notify failed: {e}", file=sys.stderr)
+    dispatch(notify, path)
 
 
 def followed(c, t, pending):
@@ -1295,7 +1438,7 @@ def unlikely(points, field=None, H=FRAME_ROWS, star=None):
     return None
 
 
-def follow_up(seq, last, pending, notify, render=False, chains=(), field=None):
+def follow_up(seq, last, pending, notify, render=False, chains=(), field=None, reps=None):
     """Keep measuring alerted objects in each new frame. Once one has been
     seen in MIN_POINTS frames it's 'confirmed': the alert's .confirmed.json
     gets the report block and the notify command runs on it. It's then
@@ -1367,6 +1510,17 @@ def follow_up(seq, last, pending, notify, render=False, chains=(), field=None):
                 hit = reanchored(f, chains, seq.times[last], dt)
                 if hit:
                     held, velocity = hit
+        if pts and reps and not f.get("known") and not f.get("report_paged") and INSTRUMENT.source == "lasco":
+            # Check the newest measurement before either route to a page.
+            t, x, y, _ = pts[-1]
+            vx, vy = velocity or ((x - f["x"]) / dt, (y - f["y"]) / dt)
+            try:
+                entering = entering_at(t, x, y, vx, vy, reps)
+                if entering:
+                    f["known"] = entering
+                    print(f"{t:%H:%M} {Path(f['alert']).stem} is {who(entering)}, by position", file=sys.stderr)
+            except Exception as e:
+                print(f"{t:%H:%M} entering report check failed: {e}", file=sys.stderr)
         if f.get("stack"):
             # the stack grows by this frame where the object was found
             # (measured, else the search's chain, else predicted), and the
@@ -1425,7 +1579,7 @@ def follow_up(seq, last, pending, notify, render=False, chains=(), field=None):
             # hadn't got there; after this the stack doesn't page again
             already, f["report_paged"] = bool(f.get("report_paged")), True
             json.dump({"kind": "confirmed", "track": f["track"], "report": lines, "note": note,
-                       "report_paged": already,
+                       "report_paged": already, "possible_return": f.get("possible_return"),
                        "frames": len(f["points"]), "other_instruments": f["others"],
                        "known": f.get("known"), "decided_utc": now.isoformat(timespec="seconds"),
                        "lane_px": f.get("lane_px"), "heading_deg": f.get("heading_deg"), "paged": f.get("paged"),
@@ -1437,11 +1591,7 @@ def follow_up(seq, last, pending, notify, render=False, chains=(), field=None):
             log("confirmed", seen(f), now, alert=f["alert"], frames=len(f["points"]), note=note,
                 known=f.get("known"))
             print(f"CONFIRMED {path} ({len(f['points'])} frames, {note})", flush=True)
-            if notify:
-                try:
-                    subprocess.Popen(shlex.split(notify) + [path])
-                except OSError as e:
-                    print(f"notify failed: {e}", file=sys.stderr)
+            dispatch(notify, path)
             if render:
                 start_render(f)
         elif f.get("confirmed") and render and f["since_render"] >= render_every(len(f["points"])) \
@@ -1460,23 +1610,7 @@ def log(kind, track, decided, **extra):
         fh.write(json.dumps(rec) + "\n")
 
 
-def tile(img, r, c, half=40):
-    """The (2*half+1)-square crop of img centred on (r, c), NaN where it
-    runs off the frame. A plain slice with a negative start wraps around
-    and comes back empty, which failed the animation of every alert within
-    40 px of an edge (2026-10-15 01:30, (1544,1867))."""
-    out = np.full((2 * half + 1, 2 * half + 1), np.nan, np.float32)
-    r0, r1 = max(r - half, 0), min(r + half + 1, img.shape[0])
-    c0, c1 = max(c - half, 0), min(c + half + 1, img.shape[1])
-    if r0 < r1 and c0 < c1:
-        out[r0 - (r - half):r1 - (r - half), c0 - (c - half):c1 - (c - half)] = img[r0:r1, c0:c1]
-    return out
-
-
-TICK_SEEN, TICK_GUESS = 255, 128  # animation: the mark in a frame the search covered, and in an earlier one
-
-
-def animation(seq, track, path):
+def animation(seq, track, path, *, review=False, method=None):
     """Crops of the raw and significance frames along the track, as a GIF:
     the eight frames ending at the alert's, the crop following the last
     detection carried along its motion by time, not by frame count, so
@@ -1486,6 +1620,9 @@ def animation(seq, track, path):
     ones, where it's only the line run back (the search never looked
     there, and 'tracked behind the occulter' was asked about it), and
     none where the place is off the frame (the crop is black there)."""
+    if review:
+        visual_review.write(seq, track, path, method)
+        return
     last = track[-1]
     i_last = last["frame"]
     n = len(last.get("per_frame") or ()) or 1
@@ -1498,28 +1635,19 @@ def animation(seq, track, path):
         r, c = seq.report_to_rc(x, y)
         r, c = int(round(r)), int(round(c))
         tick = (TICK_SEEN if i >= seen_from else TICK_GUESS) if 0 <= r < H and 0 <= c < W else None
-        tiles = []
-        for img, lo, hi in ((seq.raw(i), 1, 99.5), (seq.significance(i), 1, 99.7)):
-            crop = tile(img, r, c)
-            v = np.nanpercentile(crop, [lo, hi]) if np.isfinite(crop).any() else np.zeros(2)
-            t = np.clip((np.nan_to_num(crop, nan=v[0]) - v[0]) / (v[1] - v[0] + 1e-30) * 255, 0, 255)
-            t = np.flipud(t.astype(np.uint8))  # as displayed: north up
-            if tick is not None:
-                t[40, 34:38] = t[40, 44:48] = tick
-            tiles.append(t)
+        tiles = [display_tile(tile(img, r, c), hi, tick)
+                 for img, hi in ((seq.raw(i), 99.5), (seq.significance(i), 99.7))]
         frames.append(Image.fromarray(np.kron(np.hstack(tiles), np.ones((3, 3), np.uint8))))
     frames[0].save(path, save_all=True, append_images=frames[1:], duration=400, loop=0)
 
 
-STATE = LIVE / "state.json"
-
-
-def save_state(done, chains, pending, span, path=STATE):
+def save_state(done, chains, pending, span, path=None, *, shortlist=None):
     """The watcher's working state, for a restart: the windows searched
     within `span` of the newest, the open chains, and the follow-ups (a
     render's process handle is dropped)."""
     if not done:
         return
+    path = path or LIVE / "state.json"
     newest = max(done)
     d = {"done": sorted(t.isoformat() for t in done if newest - t <= span),
          "chains": chains,
@@ -1527,20 +1655,29 @@ def save_state(done, chains, pending, span, path=STATE):
                      | {"t": f["t"].isoformat(),
                         "points": [[t.isoformat(), float(x), float(y), float(s)] for t, x, y, s in f["points"]]}
                      for f in pending]}
+    if shortlist is not None:
+        d["shortlist"] = shortlist
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(d))
     tmp.replace(path)
 
 
-def load_state(now, span, path=STATE):
+def load_state(now, span, path=None, *, shortlist=None):
     """(done, chains, pending) as saved, or empty when there's no state or
-    its newest window is more than `span` before `now`."""
+    its newest window is more than `span` before `now`. Restore a
+    shortlist in place only if its search and linking settings match."""
+    path = path or LIVE / "state.json"
     if not path.exists():
         return set(), [], []
     d = json.loads(path.read_text())
     done = {datetime.fromisoformat(t) for t in d["done"]}
     if not done or now - max(done) > span:
         return set(), [], []
+    if shortlist is not None and d.get("shortlist", {}).get("settings") == shortlist["settings"]:
+        shortlist["chains"] = d["shortlist"]["chains"]
+        shortlist["orbit"] = d["shortlist"].get("orbit", [])
+        if "c2" in shortlist:
+            shortlist["c2"] = d["shortlist"].get("c2", [])
     pending = [f | {"t": datetime.fromisoformat(f["t"]),
                     "points": [(datetime.fromisoformat(t), x, y, s) for t, x, y, s in f["points"]]}
                for f in d["pending"]]
@@ -1554,7 +1691,7 @@ def load_state(now, span, path=STATE):
 def alert_files(name):
     """An alert's .json and .confirmed.json as dicts (None where missing);
     an old alert file that's a bare track list is wrapped."""
-    out = {}
+    out: dict[str, dict | None] = {}
     for key, suffix in (("alert", ".json"), ("confirmed", ".confirmed.json")):
         p = LIVE / "alerts" / f"{name}{suffix}"
         if not p.exists():
@@ -1576,7 +1713,7 @@ def pictures(name, root=None):
     d = (root or DATA / f"render{INSTRUMENT.tag}") / name
     if not (d / "preview.gif").exists():
         return None
-    out = {"preview": f"../render{INSTRUMENT.tag}/{name}/preview.gif", "styles": {}}
+    out: dict = {"preview": f"../render{INSTRUMENT.tag}/{name}/preview.gif", "styles": {}}
     files = [d / "preview.gif"]
     for sd in sorted(d.glob("style-*")):
         have = {k: f"../render{INSTRUMENT.tag}/{name}/{sd.name}/{f}" for k, f in
@@ -1602,7 +1739,7 @@ def first_finds(log):
     CCOR-1 at 01:47 on 2026-11-15, again at 14:16), and the status page's
     badge measured that one, "reported 14.2 h before we found it" for a
     lag of 1.8 h."""
-    out = {}
+    out: dict[str, tuple[str | None, str | None]] = {}
     for r in log:
         rid = (r.get("known") or {}).get("id")
         if not rid:
@@ -1622,8 +1759,7 @@ def first_finds(log):
 
 def earliest(*times):
     """The earliest of some ISO times, ignoring Nones; None if there are none."""
-    times = [t for t in times if t]
-    return min(times) if times else None
+    return min((t for t in times if t), default=None)
 
 
 def status(chains, pending, t, recent, now, rendered=lambda name: None,
@@ -1642,10 +1778,13 @@ def status(chains, pending, t, recent, now, rendered=lambda name: None,
     longest = max(chains, key=len) if chains else None
 
     def with_firsts(e, found, confirmed):
-        f, c = (firsts or {}).get((e.get("report") or {}).get("id"), (None, None))
+        report = e.get("report") or {}
+        rid = report.get("id") if report.get("how") != "trial" else None
+        f, c = (firsts or {}).get(rid, (None, None))
         return dict(e, first_found_utc=earliest(f, found), first_confirmed_utc=earliest(c, confirmed))
 
     by_id = {r["id"]: r for r in reps or []}
+    withdrawn = retracted(reps) if reps else set()
 
     def with_url(known, report=None):
         """The known record with the report's page; older log entries have
@@ -1656,6 +1795,8 @@ def status(chains, pending, t, recent, now, rendered=lambda name: None,
             known = {"reporter": m.group(1), "id": m.group(2), "telescope": m.group(3)} if m else None
         if not known or not known.get("id"):
             return known
+        if known.get("how") == "trial" and known["id"] in withdrawn:
+            return None
         r = by_id.get(known["id"])
         if r and not (known.get("posted_utc") and known.get("group")):  # group: records from before it was kept
             known = {k: r.get(k) for k in ("reporter", "id", "telescope", "posted_utc", "kind", "group")} \
@@ -1663,6 +1804,7 @@ def status(chains, pending, t, recent, now, rendered=lambda name: None,
         return dict(known, url=report_url(known["id"]))
 
     following = []
+    name: str | None
     for f in pending:
         name = Path(f["alert"]).stem
         following.append(with_firsts({
@@ -1677,10 +1819,11 @@ def status(chains, pending, t, recent, now, rendered=lambda name: None,
             "found_by": f.get("found_by"), "orbit_rms": f.get("orbit_rms"), "off_orbit": f.get("off_orbit"),
             "line_score": f.get("line_score"), "on_line": f.get("on_line"),
             "escape_ratio": f.get("escape_ratio"), "too_fast": f.get("too_fast"),
-            "stack": stack_summary(f), "report_paged": f.get("report_paged"),
+            "stack": stack_summary(f), "report_paged": f.get("report_paged"), "review": f.get("review", False),
             "near_lane": f.get("near_lane"),  # files from before the heading gate
             "decided_utc": f.get("decided_utc"), "confirmed_utc": f.get("confirmed_utc"),
-            "report": with_url(best_report(f.get("known"), seen(f), reps, held=bool(f.get("confirmed")))),
+            "report": with_url(best_report(f.get("known"), seen(f), reps, held=bool(f.get("confirmed")))
+                               or f.get("possible_return")),
             "pictures": rendered(name), "rendering": rendering(f)}, f.get("decided_utc"), f.get("confirmed_utc")))
     # what a followed object is known as now, for its earlier log lines
     # (an alert and a confirmation decided before a report or a sighting
@@ -1691,16 +1834,18 @@ def status(chains, pending, t, recent, now, rendered=lambda name: None,
         name = Path(r["alert"]).stem if r.get("alert") else None
         files = files_of(name) if name else {"alert": None, "confirmed": None}
         track = (files["alert"] or {}).get("track")
-        known = with_url(r.get("known") or known_now.get(name), r.get("report"))
+        known = with_url(r.get("known") or (known_now.get(name) if name else None), r.get("report"))
         found = (files["alert"] or {}).get("decided_utc") or (r["decided_utc"] if r["kind"] in ("alert", "reported") else None)
         confirmed = (files["confirmed"] or {}).get("decided_utc")
         decisions.append(with_firsts({
             "kind": r["kind"], "decided_utc": r["decided_utc"], "first": r["first"], "last": r["last"],
+            "review": r.get("review", False),
             "x": r["x"], "y": r["y"], "name": name, "gif": f"alerts/{name}.gif" if name else None,
             "known": known, "how": r.get("how"), "frames": r.get("frames"), "note": r.get("note"),
             "where": r.get("where"),
             "found_utc": found, "confirmed_utc": confirmed,
-            "report": with_url(best_report(known, track, reps, held=r["kind"] in ("confirmed", "ended"))),
+            "report": with_url(best_report(known, track, reps, held=r["kind"] in ("confirmed", "ended"))
+                               or (files["alert"] or {}).get("possible_return")),
             "pictures": rendered(name) if name else None}, found, confirmed))
     return {"instrument": INSTRUMENT.label, "measure_prefix": INSTRUMENT.measure_cmd(""), "real_z": REAL_Z,
             "updated_utc": now.isoformat(timespec="seconds"), "window_utc": t.isoformat(timespec="seconds"),
@@ -1713,8 +1858,8 @@ def status(chains, pending, t, recent, now, rendered=lambda name: None,
 # threshold T, its own chains (linked as the search's are, --link-miss and
 # all), and an entry for a chain that reaches L windows moving like a
 # sungrazer (the page gates, no line through it, not yesterday's ghost),
-# not known and not already the search's or the follow-up's. Nothing is
-# paged: the entries are on the status page for a person to look at.
+# not known and not already the search's or the follow-up's. The entries
+# are on the status page. --review-pages can also request a visual check.
 # Hunters report faint CCOR-2 comets that sit at 4-6 in our stacks for
 # hours, below the search's 6.0: replayed over CCOR-2's 2026-10-01..12-17
 # (threshold-replay.py --miss=1 --link=4), 27 of 48 reported comets are
@@ -1734,6 +1879,15 @@ SHORTLIST_SAME_WINDOWS = 24  # for this many windows after its last
 # These gates keep both comets and two of the nine.
 SHORTLIST_LANE_PX = 130
 SHORTLIST_FLOW = 12  # deg
+REVIEW_Z = 3.0  # the faint CCOR-2 comet of Nov 22 stacked to 3.4, Yang's Dec 17 shortlist to 4.2
+REVIEW_WINDOW = timedelta(hours=1)
+# The first eight measurements of each of eleven rendered CCOR-2 tracks
+# fit a trial to within 5.3 px. Use a tighter limit for one search peak.
+REVIEW_RMS = 6.0
+EARLIER_RMS = 4.0
+REVIEW_ORBIT_N = 6
+REVIEW_ORBIT_MIN = 5.5
+REVIEW_ORBIT_PEAK = 6.0
 
 
 def shortlist_arg(s):
@@ -1775,7 +1929,256 @@ def shortlisted(c, t, entries):
     return False
 
 
-def shortlist_window(seq, last, t, n, thr, link, miss, sl_chains, chains, pending, field, sun_xy, window_thr):
+def already_tracked(c, t, chains, link):
+    """A pair can precede the main search's decision, including when
+    both searches see the comet. Don't page it again hours later when
+    the main search carries its chain across a weak window (Nov 9)."""
+    for chain in chains:
+        if len(chain) < link:
+            continue
+        prev = chain[-1]
+        steps = (t - datetime.fromisoformat(prev["time"])) / FRAME
+        if steps == 0 and np.hypot(prev["x"] - c["x"], prev["y"] - c["y"]) <= SHORT_SEP_PX:
+            return True
+        if 0 < steps <= 1 and links(prev, c, steps) is not None:
+            return True
+    return False
+
+
+def current_window(t, newest):
+    """On restart, the watcher can have half a day of windows to search.
+    Reserve early prompts for the latest hour of data. A delayed feed's
+    newest exposure still qualifies, however long it took to arrive."""
+    return timedelta(0) <= newest - t <= REVIEW_WINDOW
+
+
+def c2_later_tracks(history, primary, threshold, times, last):
+    """On Dec 12 the C2 comet ranked 17th, 2nd and 8th. Keep the first
+    window's runners-up outside the main search and test a linked triple
+    only once the next five exposures have actually been processed."""
+    t = times[last]
+    count = 3 + C2_LATER
+    rows = [dict(c, time=t.isoformat()) for c in primary[:2 * CFAR_K]
+            if c["score"] >= 5.5 and len(c["per_frame"]) == 4]
+    history.append((t.isoformat(), threshold, rows))
+    del history[:-count]
+    if len(history) < count or not current_window(t, times[-1]):
+        return []
+    # A skipped window, a late insertion or a restart must not let
+    # measurements from either part leak into the other.
+    observed = times[last + 1 - count:last + 1]
+    if [h[0] for h in history] != [u.isoformat() for u in observed]:
+        return []
+    if t - observed[2] > timedelta(hours=2, minutes=1):
+        return []
+    steps = [(b - a) / FRAME for a, b in zip(observed[:2], observed[1:3])]
+    if any(round(s) != 1 for s in steps):
+        return []
+    (_, cut_a, first), (_, cut_b, middle), (_, cut_c, final) = history[:3]
+    out = []
+    for b in middle:
+        if b["score"] < cut_b:
+            continue
+        a = next((p for p in first if p["score"] < cut_a and links(p, b, steps[0]) is not None), None)
+        if a is None:
+            continue
+        c = next((p for p in final if p["score"] >= cut_c and links(b, p, steps[1]) is not None), None)
+        if c is not None:
+            out.append([a, b, c])
+    return out
+
+
+def orbit_review_pairs(previous, candidates, t, window_thr):
+    """Two consecutive six-frame stacks, with signal in every frame.
+    Their five shared frames aren't independent evidence. Require a
+    consistent position and velocity, then test the full seven-frame
+    arc against offset tracks before listing it. Keep this pass out of
+    the main search's chains, confirmation and known-object memory."""
+    current = [dict(asdict(c), time=t.isoformat()) for c in candidates
+               if c.score >= max(REVIEW_ORBIT_MIN, window_thr) and len(c.per_frame) == REVIEW_ORBIT_N
+               and min(c.per_frame) >= 1.0 and np.hypot(c.vx, c.vy) >= INSTRUMENT.page_speed]
+    current = cfar(current, REVIEW_ORBIT_MIN, t, "review orbit ")
+    pairs = []
+    for c in current:
+        for a in previous:
+            if t - datetime.fromisoformat(a["time"]) != FRAME or max(a["score"], c["score"]) < REVIEW_ORBIT_PEAK:
+                continue
+            miss = links(a, c, 1)
+            if miss is not None and miss <= 1.5 and np.hypot(c["vx"] - a["vx"], c["vy"] - a["vy"]) <= 1.0:
+                pairs.append([a, c])
+                break
+    return current, pairs
+
+
+def steady_pair(ch):
+    """Two eight-frame windows with the same best velocity and no
+    weak frame. The ordinary shortlist can have a gap. This pair can't."""
+    a, b = ch[-2:]
+    if (a["vx"], a["vy"]) != (b["vx"], b["vy"]):
+        return False
+    if datetime.fromisoformat(b["time"]) - datetime.fromisoformat(a["time"]) != FRAME:
+        return False
+    if not all(len(c["per_frame"]) == 8 and min(c["per_frame"]) >= 1.0 and c["score"] >= 5.0 for c in (a, b)):
+        return False
+    miss = links(a, b, 1)
+    return miss is not None and miss <= 1.5
+
+
+def earlier_candidate(c, threshold):
+    """A faint eight-frame peak with broad support inside its window.
+    Bright candidates already have the main search and its own checks."""
+    per = c["per_frame"]
+    return (5.0 <= c["score"] < min(6.0, threshold) and len(per) == 8
+            and min(per) > 0 and sum(v >= 1 for v in per) >= 7)
+
+
+def earlier_stack(seq, ch):
+    """Carry the winning search velocity back four more exposures, with
+    no further tuning. Each of the two disjoint spans and their union
+    must hold up after dropping the brightest frame of each path."""
+    start, end, where = visual_review.path_span(ch, "earlier")
+    st = stack_along(seq, where, start, end)
+    if st.times != [start + i * FRAME for i in range(12)] or min(st.values) < 1:
+        return None
+    before = st.z_at(end - 8 * FRAME)
+    full = st.z_at()
+    if before is None or before < 1.5 or full is None or full < 3.5 or st.summary()["beaten"]:
+        return None
+    trigger = st.tail(8)
+    z = trigger.z_at()
+    if z is None or z < REVIEW_Z or trigger.summary()["beaten"]:
+        return None
+    return st
+
+
+def review_flow(method):
+    if method == "later":
+        return 30  # C2 also requires five independent later exposures
+    # Allow the normal angle only with an orbit or a check outside
+    # the search window. Dec 5 was 14 degrees off the flow, Dec 18 17.
+    return PAGE_FLOW if method in ("orbit", "earlier") else SHORTLIST_FLOW
+
+
+def for_review(field, c, px, flow, st, *, method=None):
+    """The stricter shortlist geometry and the lane's speed, with signal
+    left after dropping the brightest frame. A reason to look, never a
+    reason to skip confirmation or promote the track to REPORT."""
+    z = st.z_at() if st else None
+    if method == "later":
+        return (z is not None and z >= REVIEW_Z and st.n >= 5 and min(st.values) >= 1
+                and st.summary()["beaten"] == 0 and px <= 40 and flow <= review_flow(method))
+    return (z is not None and z >= REVIEW_Z and px <= SHORTLIST_LANE_PX and flow <= review_flow(method)
+            and (not method or st.summary()["beaten"] == 0)
+            and in_lane(field, c["x"], c["y"], c["vx"], c["vy"], FRAME_ROWS))
+
+
+def reviewed(c, t, revived=None):
+    """The shortlist can precede the alert by one or more windows. Check
+    its on-disk history too so a restart doesn't repeat that review."""
+    prior = [e for e in read_shortlist(t - SHORTLIST_SAME_WINDOWS * FRAME) if e.get("review")]
+    if shortlisted(c, t, prior):
+        return True
+    try:
+        return any((alert_files(name)["alert"] or {}).get("review") for name in revived or ())
+    except (OSError, ValueError) as e:
+        print(f"review history unavailable: {e}", file=sys.stderr)
+        return True  # don't repeat the interruption
+
+
+def review_path(ch, st, method=None):
+    """Sample the path used for the stack at the first, middle and last
+    contributing exposures. The window endpoints alone can agree while
+    the extrapolation through the stack drifts well off any orbit."""
+    if not st or len(st.times) < 3:
+        return []
+    _, _, where = visual_review.path_span(ch, method)
+    times = st.times
+    return [{"time": t.isoformat(), "x": x, "y": y}
+            for t in (times[0], times[(len(times) - 1) // 2], times[-1]) for x, y in (where(t),)]
+
+
+def review_rms(ch):
+    """Distance to one CCOR-2 trial orbit, in pixels. Restrict only
+    early interruptions. The ordinary search can follow other tracks."""
+    try:
+        pts = [(datetime.fromisoformat(c["time"]), c["x"], c["y"]) for c in ch]
+        return min(trial_rms(pts, search_family()), default=None)
+    except Exception as e:
+        print(f"review orbit fit failed: {e}", file=sys.stderr)
+        return None
+
+
+def check_shortlist(entry, seq, last, field, pending, reps, earlier=None):
+    """Apply the extra checks needed before interrupting someone. Reading
+    the report site costs time, so do it only for plausible new tracks."""
+    ch = entry["track"]
+    c = ch[-1]
+    method = entry.get("method")
+    if method == "earlier":
+        if earlier is None:
+            return False
+        st = earlier
+        entry["earlier"] = st.summary(st.times[3])
+        entry["trigger"] = st.tail(8).summary()
+        entry["stack_start"] = st.times[0].isoformat()
+    elif method == "steady":
+        start, end, where = visual_review.path_span(ch, method)
+        st = stack_along(seq, where, start, end)
+        if st.n != 9:
+            return False
+    else:
+        st = track_stack(seq, ch)
+        if method == "orbit" and (not st or st.n != REVIEW_ORBIT_N + 1):
+            return False
+    entry["stack"] = st.summary() if st else None
+    if not for_review(field, c, entry["lane_px"], entry["flow_deg"], st, method=method):
+        return False
+    if method == "later":
+        # C2 has no CCOR orbit grid. Freeze the original fit and test it
+        # on five new exposures. Each half drops its own brightest sample.
+        end = seq.times[last + C2_LATER]
+        extra = stack_along(seq, line_through(ch), seq.times[last + 1], end)
+        if not for_review(field, c, entry["lane_px"], entry["flow_deg"], extra, method=method):
+            return False
+        entry["later"] = extra.summary()
+        entry["through"] = end.isoformat()
+    else:
+        fit = review_path(ch, st, method)
+        rms = review_rms(fit)
+        if rms is None or not np.isfinite(rms):
+            return False
+        entry["review_rms_px"] = round(rms, 2)
+        if rms > (EARLIER_RMS if method == "earlier" else REVIEW_RMS):
+            return False
+    ratio = escape_ratio(fit if method == "earlier" else ch)
+    if ratio is not None and ratio > ESCAPE_MARGIN:
+        return False
+    motion = follow(seq, last, c["x"], c["y"], c["vx"], c["vy"])
+    if motion.is_star or motion.is_stationary:
+        return False
+    if INSTRUMENT.line_like and line_like(seq, last, c["x"], c["y"], c["vx"], c["vy"]):
+        return False
+    t = seq.times[last]
+    # A report can land while the lookup or the pictures are in progress.
+    entry["reports_checked_utc"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
+    fresh = latest_reports()
+    reports = fresh if fresh is not None else reps
+    entry["reports_checked"] = fresh is not None
+    entry["known"] = reported_by(ch, t, reports) if reports else None
+    entry["other_instruments"] = unclaimed(other_instruments(ch, reports), pending)
+    return not entry["known"] and not entry["other_instruments"]
+
+
+def dispatch(notify, path):
+    if notify:
+        try:
+            subprocess.Popen(shlex.split(notify) + [str(path)])
+        except OSError as e:
+            print(f"notify failed: {e}", file=sys.stderr)
+
+
+def shortlist_window(seq, last, t, candidates, thr, link, miss, sl_chains, chains, pending, field, sun_xy, window_thr,
+                     review_pages=False, notify=None, reps=None, orbit_pairs=(), main_link=3, main_threshold=6.0):
     """One window of the shortlist: its search, its chains grown, and an
     entry for each that reaches `link` windows and holds up. Returns the
     chains. A window the search's CFAR found disturbed (window_thr, the
@@ -1783,12 +2186,8 @@ def shortlist_window(seq, last, t, n, thr, link, miss, sl_chains, chains, pendin
     no CFAR of its own: CCOR-2's windows have 40-80 candidates over 5.0,
     and the CFAR_K-th of them (5.4-7.0 on 2026-12-17 09:00-11:45) was over
     Yang's comet in every window that morning."""
-    try:
-        cands = [asdict(c) for c in search(seq, last, n, thr)
-                 if consistent(c.per_frame) and np.hypot(c.vx, c.vy) >= LIVE_SPEED_MIN]
-    except (ValueError, OSError):  # a gap or an unreadable frame: the search skipped it too
-        return sl_chains
-    cands = [c for c in cands if c["score"] >= max(thr, window_thr)]
+    cands = [asdict(c) for c in candidates if c.score >= max(thr, window_thr)
+             and consistent(c.per_frame) and np.hypot(c.vx, c.vy) >= LIVE_SPEED_MIN]
     for c in cands:
         c["time"] = t.isoformat()
     grown, used, kept = [], set(), []
@@ -1806,26 +2205,69 @@ def shortlist_window(seq, last, t, n, thr, link, miss, sl_chains, chains, pendin
             if round(steps) <= miss:
                 kept.append(ch)
     sl_chains = grown + kept + [[c] for k, c in enumerate(cands) if k not in used]
+    backfill = review_pages and not current_window(t, seq.times[-1])
+    ready: list[tuple[list, str | None]] = [
+        (ch, None) for ch in sl_chains if len(ch) == link and ch[-1]["time"] == t.isoformat()]
+    if review_pages and not backfill:
+        ready.extend((ch, "orbit") for ch in orbit_pairs)
+        ready.extend((ch[-2:], "steady") for ch in grown if 2 <= len(ch) < link and steady_pair(ch))
+        if not window_thr:
+            ready.extend(([c], "earlier") for c in cands if earlier_candidate(c, main_threshold))
+    if ready:
+        list_ready(ready, seq, last, chains, pending, field, sun_xy, review_pages, notify, reps, main_link, backfill)
+    return sl_chains
+
+
+def list_ready(ready, seq, last, chains, pending, field, sun_xy, review_pages, notify, reps, main_link, backfill=False):
+    """Vet and write shortlist entries. last is the last search detection,
+    even when a review has waited for independent follow-up exposures."""
+    t = seq.times[last]
     entries = read_shortlist(t - timedelta(hours=8))
-    for ch in sl_chains:
+    if review_pages and not backfill:
+        # An old quiet entry can't stand in for a prompt on fresh data.
+        entries = [e for e in entries if not e.get("backfill")]
+    for ch, method in ready:
         c = ch[-1]
-        if len(ch) != link or c["time"] != t.isoformat():
+        if method == "later":
+            # The main search may have picked it up while we waited.
+            now = seq.times[last + C2_LATER]
+            x, y = line_through(ch)(now)
+            projected = dict(c, x=x, y=y)
+            if (already_tracked(projected, now, chains, main_link) or is_known(projected, now)
+                    or followed(projected, now, pending)):
+                continue
+        if not moves([dict(k, t=datetime.fromisoformat(k["time"])) for k in ch]) or shortlisted(c, t, entries):
             continue
-        if not moves([dict(k, t=datetime.fromisoformat(k["time"])) for k in ch]) or is_known(c, t) \
-                or followed(c, t, pending) or shortlisted(c, t, entries):
+        if method and already_tracked(c, t, chains, main_link):
             continue
-        if any(m[-1]["time"] == c["time"] and np.hypot(m[-1]["x"] - c["x"], m[-1]["y"] - c["y"]) <= SHORT_SEP_PX
-               for m in chains):
+        if not method and any(m[-1]["time"] == c["time"] and
+                            np.hypot(m[-1]["x"] - c["x"], m[-1]["y"] - c["y"]) <= SHORT_SEP_PX
+                            for m in chains):
             continue  # the search's own chain: it decides
         px = round(lane_px(field, c["x"], c["y"], seq.shape[0]))
         flow = round(flow_off(field, c, seq.shape[0]))
-        if not pageworthy(c, sun_xy, px, flow) or px > SHORTLIST_LANE_PX or flow > SHORTLIST_FLOW:
+        if not pageworthy(c, sun_xy, px, flow) or px > SHORTLIST_LANE_PX or flow > review_flow(method):
             continue
+        if is_known(c, t) or followed(c, t, pending):
+            continue
+        earlier = None
+        if method == "earlier":
+            if not in_lane(field, c["x"], c["y"], c["vx"], c["vy"], FRAME_ROWS):
+                continue
+            earlier = earlier_stack(seq, ch)
+            if earlier is None:
+                continue
         why = None
-        for check in (same_as_yesterday, line_stack):
+        checks_ok = True
+        # Reject a streak on cached maps before loading yesterday's
+        # exposures. Both vetoes must still run for a review.
+        for check in (line_stack, same_as_yesterday):
             try:
                 why = check(seq, last, c["x"], c["y"], c["vx"], c["vy"])
-            except Exception:  # a check that can't run lists it
+            except Exception as e:  # still list it, but don't ask for early review
+                checks_ok = False
+                if review_pages:
+                    print(f"{t:%H:%M} shortlist {check.__name__} failed: {e}", file=sys.stderr)
                 why = None
             if why:
                 break
@@ -1833,26 +2275,63 @@ def shortlist_window(seq, last, t, n, thr, link, miss, sl_chains, chains, pendin
         if why or (line is not None and line > LINE_SCORE):
             continue
         name = f"{t:%Y%m%dT%H%M}_{c['x']:.0f}_{c['y']:.0f}"
-        gif = None
-        try:
-            (LIVE / "shortlist").mkdir(exist_ok=True)
-            animation(seq, ch, LIVE / "shortlist" / f"{name}.gif")
-            gif = f"shortlist/{name}.gif"
-        except Exception as e:  # no picture, still listed
-            print(f"{t:%H:%M} shortlist animation: {e}", file=sys.stderr)
         off, _ = sunward(c, sun_xy)
-        entry = {"name": name, "decided_utc": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds"),
+        entry = {"name": name, "kind": "shortlist", "review": False, "method": method,
                  "first": ch[0]["time"], "last": c["time"], "x": c["x"], "y": c["y"], "vx": c["vx"], "vy": c["vy"],
                  "score": max(k["score"] for k in ch), "windows": len(ch), "lane_px": px, "flow_deg": flow,
-                 "heading_deg": round(off), "line_score": line, "gif": gif,
-                 "report": form_lines(ch), "track": ch}
+                 "heading_deg": round(off), "line_score": line, "gif": None,
+                 "report": [] if method else form_lines(ch), "track": ch}
+        if backfill:
+            entry["backfill"] = True
+        elif review_pages and checks_ok and (not LINE_GATE or line is not None):
+            try:
+                entry["review"] = check_shortlist(entry, seq, last, field, pending, reps, earlier)
+            except Exception as e:  # keep the entry for inspection if a check failed
+                print(f"{t:%H:%M} review check failed: {e}", file=sys.stderr)
+        if method and not entry["review"]:
+            continue
+        (LIVE / "shortlist").mkdir(exist_ok=True)
+        try:
+            animation(seq, ch, LIVE / "shortlist" / f"{name}.gif", review=entry["review"], method=method)
+            entry["gif"] = f"shortlist/{name}.gif"
+        except Exception as e:  # no picture, still listed
+            print(f"{t:%H:%M} shortlist animation: {e}", file=sys.stderr)
+        entry["decided_utc"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
         with open(LIVE / "shortlist.jsonl", "a") as fh:
             fh.write(json.dumps(entry) + "\n")
         entries.append(entry)
-        print(f"SHORTLIST {name}: {len(ch)} windows {ch[0]['time'][11:16]}-{t:%H:%M} at ({c['x']:.0f},{c['y']:.0f}) "
+        if entry["review"]:
+            path = LIVE / "shortlist" / f"{name}.json"
+            path.write_text(json.dumps(entry, indent=1))
+            print(f"REVIEW {path} (shortlist, stack z {entry['stack']['z']})", flush=True)
+            dispatch(notify, path)
+        span = "8 frames + 4 earlier" if method == "earlier" else f"{len(ch)} windows {ch[0]['time'][11:16]}-{t:%H:%M}"
+        print(f"SHORTLIST {name}: {span} at ({c['x']:.0f},{c['y']:.0f}) "
               f"moving ({c['vx']:+.1f},{c['vy']:+.1f}), best {entry['score']:.1f}, lane {px} px, flow {flow} deg",
               file=sys.stderr)
-    return sl_chains
+
+
+def shortlist_status(now, reps, following=()):
+    """Retire prompts after a report or a promotion to a main-search
+    comet card. Keep the original decision and its timing in the log."""
+    promoted = [(f, datetime.fromisoformat(f["last_seen"])) for f in following
+                if f.get("report_paged") or f["stage"] == "confirmed"
+                or (f.get("report") or {}).get("how") in ("position", "orbit", "sky")]
+    rows = []
+    for entry in read_shortlist(now - SHORTLIST_SHOW):
+        track = entry.pop("track", None)
+        if entry.get("review") and any(shortlisted(f, t, [entry]) for f, t in promoted):
+            entry["upgraded"] = True
+        if entry.get("review") and track and reps:
+            checked = entry.get("reports_checked_utc", entry["decided_utc"])
+            newer = [r for r in reps if not entry.get("reports_checked")
+                     or r["posted_utc"][:19] >= checked[:19]]
+            if newer:
+                match = reported_by(track, datetime.fromisoformat(entry["last"]), newer)
+                if match:
+                    entry["known"] = dict(match, url=report_url(match["id"]))
+        rows.append(entry)
+    return rows
 
 
 def write_status(chains, pending, t, reps=None, waiting=None, notify=None):
@@ -1869,9 +2348,13 @@ def write_status(chains, pending, t, reps=None, waiting=None, notify=None):
 
     s = status(chains, pending, t, recent, datetime.now(timezone.utc).replace(tzinfo=None),
                rendered=pictures, files_of=alert_files, reps=reps, waiting=waiting, firsts=first_finds(log))
-    s["notify"] = notify  # does this watcher page (--notify)? the audit's digest counts pages only where it does
-    s["shortlist"] = [{k: v for k, v in e.items() if k != "track"}
-                      for e in read_shortlist(datetime.now(timezone.utc).replace(tzinfo=None) - SHORTLIST_SHOW)]
+    s["notify"] = notify
+    s["shortlist"] = shortlist_status(datetime.now(timezone.utc).replace(tzinfo=None), reps, s["following"])
+    for entry in s["shortlist"] + s["following"] + s["recent"]:
+        if entry.get("review") and entry.get("gif"):
+            blink = Path(entry["gif"]).with_suffix(".html")
+            if (LIVE / blink).is_file():
+                entry["blink"] = str(blink)
     tmp = LIVE / "status.json.tmp"
     tmp.write_text(json.dumps(s, indent=1))
     tmp.replace(LIVE / "status.json")
@@ -1949,7 +2432,7 @@ def held_back(times, landed, todo, latest, now, hold=None):
     hold = BACKFILL_HOLD if hold is None else hold
     if not hold or latest is None:
         return list(todo), None
-    out = []
+    out: list[int] = []
     for i in todo:
         t = times[i]
         if t > latest:
@@ -1972,7 +2455,7 @@ def run_starts(times):
     return out
 
 
-def main():
+def main(*, replay=False, mirrored=False):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--threshold", type=float, default=5.5)
     ap.add_argument("--link", type=int, default=3)
@@ -1985,8 +2468,10 @@ def main():
     ap.add_argument("--orbit-long", type=orbit_long, metavar="N:T",
                     help="also run the orbit search over N-frame windows at threshold T (e.g. 16:7.0)")
     ap.add_argument("--shortlist", type=shortlist_arg, metavar="T:L",
-                    help="also search the lane at threshold T and list, unpaged, chains of L windows that move like "
+                    help="also search the lane at threshold T and list chains of L windows that move like "
                          "a sungrazer (e.g. 5.0:4)")
+    ap.add_argument("--review-pages", action="store_true",
+                    help="select promising CCOR-2 or four-frame C2 tracks for REVIEW with a GIF via --notify")
     ap.add_argument("--short", type=orbit_long, metavar="N:T",
                     help="also run the full search over N-frame windows at threshold T (e.g. 4:7.0)")
     ap.add_argument("--off-lane", type=orbit_long, metavar="N:T",
@@ -2000,6 +2485,12 @@ def main():
                     help="delete frames and significance maps more than N days old (N >= 1); "
                          "the frames directory is kreutz.fetch's too, so this deletes archive frames")
     args = ap.parse_args()
+    if replay and (args.notify or args.render or args.keep_days is not None):
+        ap.error("replays cannot notify, render or prune")
+    c2_review = args.review_pages and INSTRUMENT.key == "c2" and args.n == 4
+    cc_review = args.review_pages and INSTRUMENT.key == "ccor2"
+    if args.review_pages and not (cc_review or c2_review):
+        ap.error("--review-pages is calibrated for CCOR-2 and LASCO C2 with --n 4")
     # The watcher works on the last 14-19 h of frames and sync() re-downloads
     # anything missing from that span, so a day is the floor.
     if args.keep_days is not None and args.keep_days < 1:
@@ -2007,7 +2498,9 @@ def main():
     (LIVE / "alerts").mkdir(parents=True, exist_ok=True)
     (LIVE / "log.jsonl").touch()  # so a tail -f has something to follow before anything fires
     page.write()  # the one status page over every instrument, data/index.html
-    longest = max(args.n, args.orbit_long[0] if args.orbit_long else 0)
+    longest = max(args.n, args.orbit_long[0] if args.orbit_long else 0,
+                  12 if args.review_pages and args.shortlist and args.n == 8 else 0)
+    cache = WindowCache(longest) if cc_review else None
     history = CADENCE * (BG_FRAMES + BG_SKIP + STAR_FRAMES + longest + args.link)
     recent = history + timedelta(hours=2)  # the frames a window now needs, and some
     span = recent + LATE  # the frames loaded, and the windows remembered as searched
@@ -2015,8 +2508,13 @@ def main():
     # pending: alerted objects still being followed. Resumed from the last
     # save when it's recent enough to matter.
     started = datetime.now(timezone.utc).replace(tzinfo=None)
-    done, chains, pending = load_state(started, span)
-    sl_chains = []  # the shortlist's chains (--shortlist), not saved: a restart starts them again
+    shortlist = None
+    if args.shortlist or c2_review:
+        settings = [args.n, args.threshold, args.link_miss, *(args.shortlist or ())]
+        shortlist = {"settings": settings, "chains": [], "orbit": []}
+        if c2_review:
+            shortlist["c2"] = []
+    done, chains, pending = load_state(started, span, shortlist=shortlist)
     if done:
         print(f"resumed: {len(done)} windows searched through {max(done):%Y-%m-%d %H:%M}, "
               f"{len(chains)} open tracks, {len(pending)} follow-ups", file=sys.stderr)
@@ -2029,7 +2527,7 @@ def main():
 
     def checkpoint(t):
         try:
-            save_state(done, chains, pending, span)
+            save_state(done, chains, pending, span, shortlist=shortlist)
         except Exception as e:  # disk trouble must not take the watcher down
             print(f"{t:%H:%M} state error: {e}", file=sys.stderr)
     field = None  # the Kreutz lane, built once a frame shape is known
@@ -2037,23 +2535,14 @@ def main():
     reps, reps_at = None, None  # Sungrazer's latest reports, for the status page's matches
     last_waiting = None  # the last "waiting after a data gap" note said
     last_holding = None  # the last "holding for the frames before it" note said
-    while True:
-        try:
-            new = sync(datetime.now(timezone.utc).replace(tzinfo=None) - span + timedelta(hours=1))
-        except Exception as e:  # the feed hiccups; just try again
-            print(f"{datetime.now(timezone.utc).replace(tzinfo=None):%H:%M} feed error: {e}", file=sys.stderr)
-            time.sleep(POLL_S)
-            continue
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        paths = frame_paths(now - span, now)
-        if not frame_paths(now - recent, now):  # the feed has been dry longer than the window (LASCO, 2026-11-04)
+    for now, paths in frame_polls(span, mirrored=cc_review and (not replay or mirrored)):
+        if not paths or frame_time(paths[-1]) < now - recent:  # dry longer than the window (LASCO, 2026-11-04)
             if last_waiting != "dry":
                 print(f"{now:%Y-%m-%d %H:%M}: no frames since {now - recent:%m-%d %H:%M}, "
                       f"waiting for the feed", flush=True)
                 last_waiting = "dry"
-            time.sleep(POLL_S)
             continue
-        seq = Sequence(paths)
+        seq = Sequence(paths, cache=cache)
         sun_xy = seq.rc_to_report(*seq.sun_rc())  # report coords, for pageworthy
         if field is None or INSTRUMENT.season_days:
             field = lane_field(now) if seq.shape == (FRAME_ROWS, FRAME_COLS) else build_field(seq.shape, when=now)
@@ -2093,7 +2582,11 @@ def main():
         for last in todo:
             t = seq.times[last]
             try:
-                cands = [asdict(c) for c in search(seq, last, args.n, args.threshold)
+                if args.shortlist:
+                    primary, faint = search_levels(seq, last, args.n, (args.threshold, args.shortlist[0]))
+                else:
+                    primary = search(seq, last, args.n, args.threshold)
+                cands = [asdict(c) for c in primary
                          if consistent(c.per_frame) and np.hypot(c.vx, c.vy) >= LIVE_SPEED_MIN]
             except (ValueError, OSError) as e:
                 # OSError: a frame that can't be read (a cut-short download
@@ -2107,7 +2600,7 @@ def main():
                 # next searchable window was 22:30, 11 frames after Ruan's
                 # comet was last measured, one short of dropping it.
                 try:
-                    pending = follow_up(seq, last, pending, args.notify, args.render, chains, field)
+                    pending = follow_up(seq, last, pending, args.notify, args.render, chains, field, reps=reps)
                 except Exception as e2:  # a follow-up must never take the watcher down
                     print(f"{t:%H:%M} follow-up error: {e2}", file=sys.stderr)
                 checkpoint(t)
@@ -2121,6 +2614,12 @@ def main():
                     print(f"status error: {e2}", file=sys.stderr)
                 continue
             window_thr = cfar_threshold(cands, args.threshold)  # the shortlist takes the window's verdict too
+            later = []
+            if shortlist is not None and c2_review:
+                try:
+                    later = c2_later_tracks(shortlist["c2"], cands, window_thr, seq.times, last)
+                except Exception as e:
+                    print(f"{t:%H:%M} C2 review search failed: {e}", file=sys.stderr)
             cands = cfar(cands, args.threshold, t)
             if args.short:
                 try:
@@ -2135,7 +2634,7 @@ def main():
             if args.off_lane:
                 try:
                     extra = [dict(asdict(c), found_by="off-lane")
-                             for c in search(seq, last, *args.off_lane, off_lane=True)
+                             for c in search(seq, last, args.off_lane[0], args.off_lane[1], off_lane=True)
                              if consistent(c.per_frame) and np.hypot(c.vx, c.vy) >= LIVE_SPEED_MIN]
                 except (ValueError, OSError):  # a gap or an unreadable frame within its window
                     extra = []
@@ -2180,14 +2679,22 @@ def main():
             # filed and announced under the report that fits it, not as
             # unreported because the report arrived since the alert.
             try:
-                if reps_at is None or datetime.now(timezone.utc).replace(tzinfo=None) - reps_at >= STATUS_REPORTS_EVERY:
-                    reps = latest_reports() or reps
+                checked = datetime.now(timezone.utc).replace(tzinfo=None)
+                # A review stays prominent for an hour. Refresh its report
+                # matches on new exposures while it's still actionable.
+                refresh = STATUS_REPORTS_EVERY
+                if args.review_pages and any(e.get("review") for e in read_shortlist(checked - REVIEW_WINDOW)):
+                    refresh = FRAME
+                if reps_at is None or checked - reps_at >= refresh:
+                    latest = latest_reports()
+                    if latest is not None:
+                        reps = latest
                     reps_at = datetime.now(timezone.utc).replace(tzinfo=None)
                 recheck(pending, t, reps)
             except Exception as e:
                 print(f"{t:%H:%M} reports error: {e}", file=sys.stderr)
             try:
-                pending = follow_up(seq, last, pending, args.notify, args.render, chains, field)
+                pending = follow_up(seq, last, pending, args.notify, args.render, chains, field, reps=reps)
             except Exception as e:  # a follow-up must never take the watcher down
                 print(f"{t:%H:%M} follow-up error: {e}", file=sys.stderr)
             for ch in chains:
@@ -2207,6 +2714,7 @@ def main():
                         log("star", ch, now_utc)
                         print(f"{t:%H:%M} track at ({c['x']:.0f},{c['y']:.0f}) is a star", file=sys.stderr)
                         continue
+                    why: str | None
                     if m.is_stationary:
                         why = f"stationary ({np.hypot(m.vx, m.vy):.2f} px/frame over {len(m.points)} frames)"
                         remember(c, f"auto: {why}")
@@ -2250,6 +2758,7 @@ def main():
                     # line rather than a point, in its brightest frame or in
                     # its own stack (CCOR-2's radial striping)
                     vetoed = False
+                    checks_ok = True
                     checks = [("ghost", same_as_yesterday)] + ([("line", line_like)] if INSTRUMENT.line_like else []) \
                         + [("line", line_stack)]
                     for kind, check in checks:
@@ -2257,6 +2766,7 @@ def main():
                             why = check(seq, last, c["x"], c["y"], c["vx"], c["vy"])
                         except Exception as e:  # a check that can't run mustn't hold up an alert
                             print(f"{t:%H:%M} {kind} check failed: {e}", file=sys.stderr)
+                            checks_ok = False
                             why = None
                         if why:
                             remember(c, f"auto: {why}")
@@ -2266,7 +2776,9 @@ def main():
                             break
                     if vetoed:
                         continue
-                    reps = latest_reports() or reps
+                    fresh = latest_reports()
+                    if fresh is not None:
+                        reps = fresh
                     reps_at = datetime.now(timezone.utc).replace(tzinfo=None)
                     known_rep = reported_by(ch, t, reps) if reps else None
                     if not known_rep and SIGHTINGS:
@@ -2296,6 +2808,7 @@ def main():
                         ratio = escape_ratio(ch)
                     except Exception as e:  # a check that can't run mustn't hold up an alert
                         print(f"{t:%H:%M} escape check failed: {e}", file=sys.stderr)
+                        checks_ok = False
                         ratio = None
                     too_fast = ratio is not None and ratio > ESCAPE_MARGIN
                     if too_fast:
@@ -2329,21 +2842,32 @@ def main():
                         # them at z 29 and 44 when they were held)
                         paged, off_orbit = True, False
                     page_kind = page_for(paged, known_rep, st)
+                    prior = possible_return(ch, reps) if cc_review and not known_rep and not off_lane else None
+                    review_px = None
+                    if (cc_review and current_window(t, seq.times[-1])
+                            and page_kind == "watching" and not others and checks_ok
+                            and (not LINE_GATE or line is not None)
+                            and for_review(field, c, px, flow, st) and not reviewed(c, t, revived)):
+                        review_px = review_rms(review_path(ch, st))
+                    review = review_px is not None and review_px <= REVIEW_RMS
+                    try:
+                        animation(seq, ch, stem.with_suffix(".gif"), review=review)
+                    except Exception as e:
+                        print(f"{t:%H:%M} animation failed: {e}", file=sys.stderr)
+                    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
                     stem.with_suffix(".json").write_text(json.dumps(
                         {"track": ch, "decided_utc": now_utc.isoformat(timespec="seconds"),
-                         "reports_checked": reps is not None, "other_instruments": others,
-                         "known": known_rep, "lane_px": px, "heading_deg": round(off), "flow_deg": flow,
+                         "reports_checked": fresh is not None, "other_instruments": others,
+                         "known": known_rep, "possible_return": prior,
+                         "lane_px": px, "heading_deg": round(off), "flow_deg": flow,
                          "paged": paged, "page_gate": gate,
                          "found_by": found_by, "orbit_rms": rms, "off_orbit": off_orbit,
                          "line_score": line, "on_line": on_line, "revived": revived,
                          "escape_ratio": None if ratio is None else round(ratio, 2), "too_fast": too_fast,
-                         "stack": st.summary() if st else None, "page": page_kind,
+                         "stack": st.summary() if st else None, "page": page_kind, "review": review,
+                         "review_rms_px": round(review_px, 2) if review_px is not None and np.isfinite(review_px) else None,
                          "report": block(pts)[0] if len(pts) >= 3 else form_lines(ch)},
                         indent=1))
-                    try:
-                        animation(seq, ch, stem.with_suffix(".gif"))
-                    except Exception as e:
-                        print(f"{t:%H:%M} animation failed: {e}", file=sys.stderr)
                     quiet = None if paged else "off the Kreutz lane, not paged until it's confirmed" if found_by == "off-lane" \
                         else "found by the orbit search only, not paged" if held \
                         else f"crosses the sky at {ratio:.1f} times the escape speed at its distance from the Sun, not paged" if too_fast \
@@ -2361,16 +2885,22 @@ def main():
                     else:
                         remember(c, f"alert: {stem.name}")
                         log("alert", ch, now_utc, alert=str(stem.with_suffix(".json")),
-                            reports_checked=reps is not None, others=others, lane_px=px,
-                            heading_deg=round(off), flow_deg=flow, page_gate=gate, paged=paged, note=quiet)
+                            reports_checked=fresh is not None, others=others, lane_px=px,
+                            heading_deg=round(off), flow_deg=flow, page_gate=gate, paged=paged, note=quiet,
+                            page=page_kind, review=review, possible_return=prior)
                         hint = f"; {len(others)} Kreutz report(s) from other instruments in the last day" \
                             if others else ""
                         if revived:
                             hint += f"; back after {', '.join(revived)} faded: the search has held it {len(ch)} windows"
+                        if prior:
+                            hint += f"; check earlier report {prior['id']} (trial RMS {prior['rms_px']} px)"
                         print(f"ALERT {stem}{' (' + quiet + ')' if quiet else ''}{hint}", flush=True)
+                        if review:
+                            print(f"REVIEW {stem} (watching, stack z {st.z_at():.1f})", flush=True)
                     # follow it for a confirmed notification, and carry its stack
                     pending.append({"alert": str(stem.with_suffix(".json")), "track": ch, "others": others,
-                                    "known": known_rep, "points": pts, "t": t, "x": c["x"], "y": c["y"],
+                                    "known": known_rep, "possible_return": prior,
+                                    "points": pts, "t": t, "x": c["x"], "y": c["y"],
                                     "vx": c["vx"], "vy": c["vy"], "misses": 0, "lane_px": px,
                                     "heading_deg": round(off), "flow_deg": flow, "paged": paged,
                                     "found_by": found_by, "page_gate": gate,
@@ -2378,23 +2908,38 @@ def main():
                                     "escape_ratio": None if ratio is None else round(ratio, 2), "too_fast": too_fast,
                                     "decided_utc": now_utc.isoformat(timespec="seconds"),
                                     "stack": st.to_dict() if st else None, "report_paged": page_kind == "report",
+                                    "review": review,
                                     "motion_ok": motion_ok, "held_why": quiet if not paged else None,
                                     # a revived alert's object has been held by the search already
                                     "held_windows": len(ch) if revived else 0})
-                    if args.notify:
-                        try:
-                            subprocess.Popen(shlex.split(args.notify) + [str(stem.with_suffix(".json"))])
-                        except OSError as e:
-                            print(f"notify failed: {e}", file=sys.stderr)
-            if args.shortlist:
+                    dispatch(args.notify, stem.with_suffix(".json"))
+            if later:
                 try:
-                    sl_chains = shortlist_window(seq, last, t, args.n, *args.shortlist, args.link_miss,
-                                                 sl_chains, chains, pending, field, sun_xy,
-                                                 window_thr if window_thr > args.threshold else 0.0)
+                    list_ready([(ch, "later") for ch in later], seq, last - C2_LATER, chains, pending,
+                               field, sun_xy, True, args.notify, reps, args.link)
+                except Exception as e:
+                    print(f"{t:%H:%M} C2 review failed: {e}", file=sys.stderr)
+            if shortlist is not None and args.shortlist:
+                disturbed = window_thr if window_thr > args.threshold else 0.0
+                pairs = []
+                if cc_review and args.orbit_threshold is not None:
+                    try:
+                        short_orbits = orbit_search(seq, last, REVIEW_ORBIT_N, REVIEW_ORBIT_MIN)
+                        shortlist["orbit"], pairs = orbit_review_pairs(shortlist["orbit"], short_orbits, t, disturbed)
+                    except ValueError:  # a gap in the frames
+                        shortlist["orbit"] = []
+                    except Exception as e:
+                        print(f"{t:%H:%M} review orbit error: {e}", file=sys.stderr)
+                try:
+                    shortlist["chains"] = shortlist_window(
+                        seq, last, t, faint, args.shortlist[0], args.shortlist[1], args.link_miss, shortlist["chains"],
+                        chains, pending, field, sun_xy, disturbed, review_pages=cc_review,
+                        notify=args.notify, reps=reps, orbit_pairs=pairs, main_link=args.link,
+                        main_threshold=args.threshold)
                 except Exception as e:  # the shortlist must never take the watcher down
                     print(f"{t:%H:%M} shortlist error: {e}", file=sys.stderr)
             try:
-                write_status(chains, pending, t, reps)
+                write_status(chains, pending, t, reps, notify=bool(args.notify))
             except Exception as e:
                 print(f"{t:%H:%M} status error: {e}", file=sys.stderr)
             checkpoint(t)
@@ -2407,8 +2952,6 @@ def main():
                           f"{args.keep_days} d", file=sys.stderr)
             except Exception as e:  # disk trouble must not take the watcher down
                 print(f"{now:%H:%M} prune error: {e}", file=sys.stderr)
-        if new == 0:
-            time.sleep(POLL_S)
 
 
 if __name__ == "__main__":
