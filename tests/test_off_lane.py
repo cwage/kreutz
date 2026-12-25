@@ -76,6 +76,43 @@ def test_follow_up_holds_an_off_lane_track_to_no_lane():
     pts = [(t0 + k * live.FRAME, 1600 + 4.0 * k, 1150 + 3.0 * k, 5.0) for k in range(6)]
     assert "off the lane flow" in live.unlikely(pts, field, 1920)
     assert live.unlikely(pts, live.lane_for({"found_by": "off-lane"}, field), 1920) is None
+    # with the stars drifting (+1.9,0) it's still nothing like a star
+    assert live.unlikely(pts, None, 1920, star=(1.9, 0.0)) is None
+
+
+def test_confirmation_on_a_star_is_rejected():
+    # CCOR-1 2026-12-24: the off-lane alert of 23:30 at (236,167), confirmed
+    # at 00:15 on these five frames, a star coming out from behind the field
+    # stop's edge while the stars drifted (+1.87,+0.06)
+    t0 = datetime(2026, 12, 24, 23, 15, 25)
+    pts = [(t0 + k * live.CADENCE, x, 168.0, s)
+           for k, (x, s) in enumerate([(234, 6.3), (236, 9.5), (238, 6.3), (240, 7.5), (243, 4.5)])]
+    assert live.unlikely(pts, None, 1920) is None  # what confirmed it
+    why = live.unlikely(pts, None, 1920, star=(1.87, 0.06))
+    assert why.startswith("moves with the stars (+2.20,") and why.endswith("vs drift (+1.87,+0.06)")
+
+
+def test_star_drift_at_is_per_frame_and_none_when_unmeasured():
+    H = 1920
+    seen = []
+
+    def disp(j, i):
+        def field(r, c):
+            seen.append((j, i, r, c))
+            return np.float32(-0.2), np.float32(3.8)  # rows down, cols: over two frames' time
+        return field
+
+    t0 = datetime(2026, 12, 24, 23, 0)
+    seq = types.SimpleNamespace(shape=(H, 2048), times=[t0, t0 + 2 * live.CADENCE], _displacement=disp)
+    vx, vy = live.star_drift_at(seq, 1, 236.0, 167.0)
+    assert (round(vx, 2), round(vy, 2)) == (1.9, 0.1)  # report y counts up
+    assert seen == [(0, 1, H - 1 - 167.0, 236.0)]
+    assert live.star_drift_at(seq, 0, 236.0, 167.0) is None
+
+    def few(j, i):
+        raise ValueError("too few stars to align frames")
+    assert live.star_drift_at(types.SimpleNamespace(shape=(H, 2048), times=seq.times, _displacement=few),
+                              1, 236.0, 167.0) is None
 
 
 def test_a_sector_track_off_the_flow_goes_on_as_an_off_lane_track():

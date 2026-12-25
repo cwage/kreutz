@@ -455,6 +455,7 @@ docker compose run --rm -T -w /srv -e PYTHONPATH=/srv -v $PWD/scripts:/srv/scrip
 - `render-report.py`: render along a report's own points, for a comet too faint for `kreutz.render` to follow
 - `line-probe.py`: score alerts for CCOR-2's stray-light streak
 - `escape-check.py`: how fast reports and alerts cross the sky against the escape speed at their distance from the Sun, for `live.ESCAPE_MARGIN`
+- `confirm-star-check.py`: how close each past confirmation's motion came to the star drift, for the follow-up's star test (`live.unlikely`, `vet.STAR_MATCH`)
 
 Containers are CPU-capped (`KREUTZ_CPUS`, default 1.5) with single-threaded
 numeric libraries, so several can run side by side at a predictable load. The

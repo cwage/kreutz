@@ -174,7 +174,7 @@ from .search import MAX_MISSING, R_MIN, consistent, search
 from .shortlist import FRAME_COLS, FRAME_ROWS, _known_by_position
 from .orbitsearch import FAMILIES, SAME_RMS, SEP_PX as ORBIT_SEP_PX, family_rms, joint_rms, orbit_of, orbit_search
 from .stackcheck import REAL_Z, Stack, line_through, span as stack_span, stack as stack_along
-from .vet import STATIONARY, follow, line_like, line_stack, same_as_yesterday, through_line
+from .vet import STAR_MATCH, STATIONARY, follow, line_like, line_stack, same_as_yesterday, through_line
 
 FEED = INSTRUMENT.feed
 POLL_S = 120
@@ -1251,15 +1251,44 @@ def lane_for(f, field):
     return None if f.get("found_by") == "off-lane" else field
 
 
-def unlikely(points, field=None, H=FRAME_ROWS):
+def star_drift_at(seq, last, x, y):
+    """The star field's drift (vx, vy) in report px a frame at (x, y), from
+    frame last-1 to last (per CADENCE, so a missing frame between them
+    doesn't double it), or None where it can't be measured: then the
+    confirmation goes ahead without the star test, as it did before it."""
+    if last < 1:
+        return None
+    k = (seq.times[last] - seq.times[last - 1]) / CADENCE
+    if k <= 0:
+        return None
+    try:
+        dr, dc = seq._displacement(last - 1, last)(seq.shape[0] - 1 - y, x)
+    except ValueError:  # too few stars to align the two frames
+        return None
+    except Exception as e:  # a frame that won't load: never the follow-up's end
+        print(f"star drift at ({x:.0f},{y:.0f}) failed: {e}", file=sys.stderr)
+        return None
+    return float(dc) / k, float(-dr) / k
+
+
+def unlikely(points, field=None, H=FRAME_ROWS, star=None):
     """Why measured frames aren't a comet, or None: they don't lie on a
-    line (report.RESIDUAL_PER_FRAME), the fitted motion is stationary, or
-    it runs against the lane."""
+    line (report.RESIDUAL_PER_FRAME), the fitted motion is stationary, it
+    moves with the stars (within vet.STAR_MATCH of `star`, their drift
+    where it is, as the alert's own star test), or it runs against the
+    lane. The alert's star test fits the raw frames along the search's
+    track; the follow-up can then find a star nearby and confirm on it.
+    CCOR-1's off-lane alert of 2026-12-24 23:30 at (236,167) ran along the
+    field stop's edge at (+1.5,-1.5), and was confirmed at 00:15 on five
+    frames at (+2.2,0) with the stars drifting (+1.9,0): a star coming out
+    from behind the field stop at 23:00, paged as CONFIRMED."""
     vx, vy, resid = fit(points)
     if resid > RESIDUAL_PER_FRAME * len(points):
         return f"straight-line residual {resid:.1f} px over {len(points)} frames"
     if np.hypot(vx, vy) < STATIONARY:
         return f"stationary ({np.hypot(vx, vy):.1f} px/frame over {len(points)} frames)"
+    if star is not None and np.hypot(vx - star[0], vy - star[1]) < STAR_MATCH:
+        return f"moves with the stars ({vx:+.2f},{vy:+.2f}) vs drift ({star[0]:+.2f},{star[1]:+.2f})"
     if field is not None:
         _, x, y, _ = points[-1]
         return off_flow(field, x, y, vx, vy, H)
@@ -1374,7 +1403,8 @@ def follow_up(seq, last, pending, notify, render=False, chains=(), field=None):
         # left the confirmation waits for the next frame
         use, _ = inliers(f["points"])
         if not f.get("confirmed") and len(use) >= MIN_POINTS:
-            why = unlikely(use, lane_for(f, field), seq.shape[0] if field is not None else FRAME_ROWS)
+            why = unlikely(use, lane_for(f, field), seq.shape[0] if field is not None else FRAME_ROWS,
+                           star=star_drift_at(seq, last, x, y))
             if why:
                 # A crooked line of faint points is the one rejection that can be
                 # wrong (the comet of 2026-11-09 01:45, 2-3 sigma a frame, 3.1 px
