@@ -644,6 +644,7 @@ docker compose run --rm -T -w /srv -e PYTHONPATH=/srv -v $PWD/scripts:/srv/scrip
 - `escape-check.py`: how fast reports and alerts cross the sky against the escape speed at their distance from the Sun, for `live.ESCAPE_MARGIN`
 - `confirm-star-check.py`: how close each past confirmation's motion came to the star drift, for the follow-up's star test (`live.unlikely`, `vet.STAR_MATCH`)
 - `orbit-coverage.py`: how closely the orbit search's templates fit each reported track's positions (or each rendered track's first eight measured ones, `--measured`), for the CCOR-2 family (`orbitsearch.search_family`)
+- `season_frames.py`, `season_study.py`, `season_view.py`, `season_brief.py`: Kreutz comets through the year in real LASCO exposures, the approach swinging across the Sun with the season (`data/kreutz-seasons/`); see `scripts/seasons.md`
 
 Containers are CPU-capped (`KREUTZ_CPUS`, default 1.5) with single-threaded
 numeric libraries, so several can run side by side at a predictable load. The

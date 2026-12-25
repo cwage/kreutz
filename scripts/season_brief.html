@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Why are these comets easier to spot twice a year?</title>
+<style>
+  :root { color-scheme:dark; font:16px/1.5 system-ui,sans-serif; color:#f6f5f1; background:#0d1219;
+          --accent:#ffbf78; --soft:#b8c3d2; --line:#2b3644 }
+  * { box-sizing:border-box }
+  body { max-width:964px; margin:auto; padding:clamp(16px,3vw,32px) }
+  h1,h2,p,figure { margin:0 }
+  h1 { font-size:clamp(26px,3.65vw,37px); line-height:1.15; letter-spacing:-.04em; font-weight:620 }
+  header p { margin-top:12px; color:#d7dfe8; max-width:78ch; font-size:clamp(16px,1.75vw,18px) }
+  strong,a { color:var(--accent) }
+  strong { font-weight:600 }
+  a { text-underline-offset:4px }
+  .row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 18px }
+  .intro { margin:22px 0 13px; border-top:1px solid var(--line); padding-top:16px }
+  .intro div { flex:1; min-width:min(100%,260px) }
+  h2 { font-size:19px; letter-spacing:-.025em; font-weight:600 }
+  .intro p,footer { font-size:14px; color:var(--soft) }
+  button { background:#1b2634; border:1px solid #49586b; color:inherit; padding:8px 15px;
+           font:inherit; font-size:15px; min-width:90px; min-height:44px; border-radius:9px; cursor:pointer }
+  button:hover { background:#28384c }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:4px }
+  #clips { display:grid; grid-template-columns:repeat(3,1fr); gap:16px }
+  figure { min-width:0; display:grid; align-content:start; gap:5px }
+  figcaption { display:flex; justify-content:space-between; gap:0 5px; flex-wrap:wrap; align-items:baseline; margin-bottom:2px }
+  figcaption b { font-size:17px; font-weight:600 }
+  time { font-size:13px; color:var(--soft) }
+  .wide,.zoom { position:relative; overflow:hidden; background:#000; border-radius:6px; aspect-ratio:1 }
+  .wide { aspect-ratio:1.58 }
+  img,canvas { display:block; width:100% }
+  .wide img { position:absolute; bottom:0 }
+  .box,.ring { position:absolute; aspect-ratio:1; border:2px solid var(--accent); box-shadow:0 0 0 1px #0008 }
+  .ring { width:20%; border:1.5px dashed var(--accent); transform:translate(-50%,-50%); border-radius:50%; box-shadow:none }
+  footer { margin-top:16px; border-top:1px solid var(--line); padding-top:12px }
+  footer p { font-size:13px; margin-top:7px }
+  @media (min-width:661px) and (max-width:900px) {
+    figcaption { flex-direction:column }
+  }
+  @media (max-width:660px) {
+    #clips { grid-template-columns:1fr }
+    figure { grid-template-columns:1fr 1fr }
+    figcaption { grid-column:1/-1 }
+    .wide { aspect-ratio:1 }
+    .intro { margin-top:15px; padding-top:12px }
+    .intro div { min-width:180px }
+    .intro button { min-width:66px; padding:7px 10px }
+    .box { border-width:1.5px }
+    .intro p { font-size:13px }
+  }
+</style>
+<main>
+  <header>
+    <h1>Why are these comets easier to spot twice a year?</h1>
+    <p>These comets skim past the Sun all year. As Earth and the SOHO spacecraft circle the Sun,
+      we see their path from different angles. Around <strong>May</strong> and <strong>November</strong>,
+      more of them are in view when they shine brightest.</p>
+  </header>
+  <div class="row intro">
+    <div>
+      <h2>Follow the little white speck</h2>
+      <p>One camera caught three different comets. Each orange box shows where to look in the sky.</p>
+    </div>
+    <button type="button" id="play" aria-controls="clips" disabled>Play</button>
+  </div>
+  <section id="clips" aria-label="Three different comets seen by the same camera"></section>
+  <template id="panel">
+    <figure>
+      <figcaption><b></b><time></time></figcaption>
+      <div class="wide"><img alt=""><div class="box"></div></div>
+      <div class="zoom"><canvas role="img"></canvas><div class="ring"></div></div>
+    </figure>
+  </template>
+</main>
+<footer>
+  <div class="row">
+    <span>The dark disk blocks the Sun’s glare. Each close-up shows an hour in six contrast-enhanced photos.</span>
+    <a href="<!--VIEWER-->">Explore all the clips</a>
+  </div>
+  <p>SOHO / LASCO C2 · ESA and NASA · <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC5454226/">Research on Kreutz comets</a></p>
+</footer>
+<script>
+  const {clips, sun, half} = /*CLIPS*/;
+  const play = document.getElementById("play");
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  let frame = 0, playing = !still.matches, timer;
+  const panels = clips.map((clip,i) => {
+    const panel = document.getElementById("panel").content.firstElementChild.cloneNode(true);
+    const label = ["Lower left", "Lower right", "Back to the left"][i];
+    const date = panel.querySelector("time");
+    date.dateTime = clip.times[0].slice(0,10);
+    date.textContent = new Date(date.dateTime).toLocaleDateString("en-US",
+      {month:"long", day:"numeric", year:"numeric", timeZone:"UTC"});
+    panel.querySelector("b").textContent = label;
+    const field = panel.querySelector("img");
+    field.alt = "The comet is on the " + (i === 1 ? "lower right" : "lower left") + " of the Sun.";
+    field.src = "data:image/jpeg;base64," + clip.field;
+    const box = panel.querySelector(".box");
+    // A cropped wide shot still has its original bottom edge and pixel scale.
+    const scale = 100 / (2 * half);
+    box.style.width = clip.size * scale + "%";
+    box.style.left = (half + clip.origin[0] - sun[0] - .5) * scale + "%";
+    box.style.bottom = (half - clip.origin[1] + sun[1] + .5 - clip.size) * scale + "cqw";
+    panel.querySelector(".wide").style.containerType = "inline-size";
+    const strip = new Image();
+    strip.src = "data:image/png;base64," + clip.strip;
+    const canvas = panel.querySelector("canvas");
+    canvas.width = canvas.height = clip.size;
+    canvas.setAttribute("aria-label", "On " + date.textContent + ", the comet moves " +
+      ["up and right", "up and left", "almost straight up"][i] + ".");
+    document.getElementById("clips").append(panel);
+    return {clip,strip,field,ctx:canvas.getContext("2d"),ring:panel.querySelector(".ring")};
+  });
+  function draw() {
+    clearTimeout(timer);
+    play.textContent = playing ? "Pause" : "Play";
+    for (const {clip,strip,ctx,ring} of panels) {
+      const n = clip.size;
+      ctx.drawImage(strip, frame*n,0,n,n,0,0,n,n);
+      const [x,y] = clip.xy[frame].map((v,i)=>100*(v - clip.origin[i] + .5)/n);
+      ring.style.left = x + "%";
+      ring.style.top = y + "%";
+    }
+    if (playing && !document.hidden) {
+      timer = setTimeout(() => { frame = (frame+1)%6; draw() }, frame===5 ? 1050 : 620);
+    }
+  }
+  Promise.all(panels.flatMap(p=>[p.field.decode(),p.strip.decode()])).then(()=>{
+    play.disabled = false;
+    play.onclick = () => { playing = !playing; draw() };
+    document.addEventListener("visibilitychange",draw);
+    still.addEventListener("change",e=>{if(e.matches){playing=false;draw()}});
+    draw();
+  });
+</script>
+</html>

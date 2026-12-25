@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:,">
+<title>Kreutz through the year · SOHO / LASCO</title>
+<style>
+:root {
+  --bg:#0c1118; --pad:#121a25; --line:#2a3544; --ink:#f1f4f8; --muted:#a7b4c6;
+  --focus:#ffbc78; --other:#43566d; --soft:color-mix(in srgb, var(--focus) 11%, transparent);
+  --mono:ui-monospace, "DejaVu Sans Mono", monospace;
+  font:15px/1.45 system-ui,sans-serif; color:var(--ink); background:var(--bg)
+}
+:root[data-camera=c3] { --focus:#72d7ec }
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0 auto; max-width:1120px; padding:26px clamp(12px,3vw,32px) 35px }
+h1,h2,h3,p,figure { margin:0 }
+h1 { font-size:clamp(27px,3.6vw,39px); letter-spacing:-.045em; line-height:1.22; font-weight:640 }
+h2 { font-size:18px; font-weight:600; letter-spacing:-.02em }
+h3 { font-size:15px; font-weight:550 }
+small,.sub,figcaption { font-size:13px; color:var(--muted) }
+a { color:var(--focus); text-underline-offset:3px }
+a:hover { color:var(--ink) }
+button,select {
+  font:inherit; font-size:14px; color:var(--ink); background:var(--pad);
+  border:1px solid var(--line); border-radius:7px; padding:6px 12px; cursor:pointer; min-height:36px
+}
+button[aria-pressed=true] { background:var(--soft); color:var(--focus); border-color:var(--focus) }
+button:hover:not(:disabled),select:hover { border-color:var(--muted) }
+button:disabled { opacity:.45; cursor:default }
+:focus-visible { outline:2px solid var(--focus); outline-offset:3px }
+input { accent-color:var(--focus); width:16px; height:16px; margin:0 }
+label { cursor:pointer; font-size:13px; color:var(--muted) }
+.row,.split,label { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.split { justify-content:space-between; gap:10px }
+.eyebrow { font:12px var(--mono); letter-spacing:.11em; color:var(--focus); margin-bottom:6px }
+.tools { gap:14px }
+.paired { display:flex; gap:0 }
+.paired button { border-radius:0; min-width:56px }
+.paired button:first-child { border-radius:7px 0 0 7px }
+.paired button:last-child { border-radius:0 7px 7px 0; margin-left:-1px }
+.paired [aria-pressed=true] { z-index:1 }
+.header { margin-bottom:22px }
+.header p { margin-top:5px }
+.prelim { padding:8px 14px; border:1px dashed var(--focus); margin-bottom:15px; color:var(--focus) }
+.chart { border-block:1px solid var(--line); padding:14px 0 12px }
+.key { display:flex; align-items:center; gap:7px; font-size:13px; color:var(--muted) }
+.key:before { content:""; display:block; width:11px; height:11px; border-radius:2px; background:var(--focus) }
+.key.muted:before { background:var(--other) }
+.bars { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); margin-top:8px; gap:3px }
+.bars button {
+  border:none; color:var(--muted); background:none; padding:4px 0 6px; font-size:13px;
+  display:grid; justify-items:center; gap:3px; position:relative
+}
+.bars button:hover,.bars button[aria-pressed=true] { background:var(--soft); color:var(--ink) }
+.bars button[aria-pressed=true] { box-shadow:inset 0 -2px var(--focus) }
+.bars b { font:500 14px var(--mono); color:var(--ink) }
+.bar { height:75px; width:60%; max-width:45px; display:flex; align-items:end; position:relative }
+.bar i { position:absolute; inset:auto 0 0; background:var(--other); border-radius:3px 3px 0 0 }
+.bar i:last-child { background:var(--focus) }
+.short { display:none }
+.selection { margin:17px 0 14px }
+.selection p { margin-top:2px }
+.arrows button { font-size:18px; padding:3px 10px; width:38px }
+.arrows select { font-variant-numeric:tabular-nums }
+.frames { display:grid; grid-template-columns:1fr 1fr; gap:clamp(14px,2.3vw,26px) }
+.frames figure { min-width:0 }
+.field,.closeup,.mini { position:relative; aspect-ratio:1; overflow:hidden; background:#000; border-radius:8px }
+.field img,.field svg,.mini img,.mini svg,.closeup canvas {
+  display:block; position:absolute; inset:0; width:100%; height:100%
+}
+.field img,.mini img { opacity:.87 }
+.field svg,.mini svg,.marker { pointer-events:none }
+.field .path,.mini .path { fill:none; stroke:var(--focus); stroke-width:5; stroke-linecap:round; stroke-linejoin:round }
+.field .ghost { stroke:#e6f2ff; opacity:.33; stroke-width:3 }
+.field .active { stroke:white; stroke-width:5.5 }
+.field .disk,.mini .disk { stroke:#e4ebf6; fill:none; stroke-width:2; opacity:.7 }
+.field .box { stroke:var(--focus); fill:none; stroke-width:3 }
+.mini .path { stroke-width:10 }
+.mini .disk { stroke-width:5 }
+.tag {
+  position:absolute; left:10px; top:10px; font:12px/1.35 var(--mono); color:#eff5fc;
+  background:#080c12cf; padding:5px 7px; border-radius:4px; z-index:1
+}
+.marker {
+  position:absolute; width:18%; height:18%; border-radius:50%; transform:translate(-50%,-50%);
+  border:1.5px dashed var(--focus); filter:drop-shadow(0 1px 1px #000)
+}
+.marker.edge { border-style:dotted; opacity:.6 }
+.framehead { min-height:37px; margin-bottom:7px }
+.framehead button { padding:5px 10px; font-size:13px }
+.framehead label { padding:6px 0 }
+figcaption { margin-top:9px; min-height:22px }
+.locator-info { max-width:49ch; margin-top:10px }
+.locator-info b { color:var(--focus); font-weight:500 }
+.playback { display:flex; gap:10px; margin-top:10px; align-items:center }
+#play { min-width:72px }
+.thumbs { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:5px; flex:1 }
+.thumbs button { background:transparent; border-radius:4px; padding:2px; position:relative }
+.thumbs canvas { width:100%; display:block; border-radius:2px; aspect-ratio:1 }
+.thumbs button[aria-pressed=true] { box-shadow:0 0 0 1px var(--focus) }
+.empty { background:var(--pad); border-radius:8px; padding:28px; text-align:center }
+.annual { padding:24px 0 20px; margin-top:24px; border-top:1px solid var(--line) }
+.gallery { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:9px; margin-top:14px }
+.gallery button { display:block; overflow:hidden; padding:0; min-width:0; text-align:left }
+.gallery button[aria-pressed=true] { outline:1px solid var(--focus); outline-offset:0 }
+.mini { display:block; border-radius:0; aspect-ratio:1.58 }
+.mini img,.mini svg { top:auto; height:auto; bottom:0; aspect-ratio:1 }
+.tilelabel { display:flex; justify-content:space-between; padding:6px 9px; font-size:13px; gap:2px }
+.tilelabel small { font-size:11px; align-self:center }
+.none { display:grid; place-items:center; font-size:12px; color:var(--muted); background:var(--pad) }
+details { border-block:1px solid var(--line); padding:14px 0; font-size:14px; color:var(--muted) }
+summary { color:var(--ink); cursor:pointer; font-weight:500 }
+details p { max-width:95ch; margin:10px 0 }
+details strong { color:var(--ink); font-weight:500 }
+footer { margin-top:17px }
+@media(max-width:850px) {
+  .header { align-items:flex-start }
+  .framehead { min-height:39px; gap:5px }
+  .framehead button { padding:5px 7px }
+  .gallery { grid-template-columns:repeat(4,minmax(0,1fr)) }
+  .tilelabel { padding:6px }
+}
+@media(max-width:700px) {
+  body { padding-top:16px }
+  .header { margin-bottom:14px }
+  .frames { grid-template-columns:1fr; gap:12px }
+  .field { aspect-ratio:1.38 }
+  .field img,.field svg { top:auto; bottom:0; height:auto; aspect-ratio:1 }
+  .gallery { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .bar { height:60px }
+  .bars { gap:1px }
+  .bars button { font-size:12px }
+  .bar i { border-radius:2px 2px 0 0 }
+  .bars b { font-size:12px }
+  .selection { margin:13px 0 8px }
+  .framehead { margin-bottom:4px }
+  .tag { font-size:11px; left:6px; top:6px }
+  .locator-info { margin-top:6px }
+  .tools { gap:9px }
+  .annual { margin-top:18px; padding:15px 0 }
+  .arrows { width:100% }
+  .arrows select { flex:1 }
+}
+@media(max-width:480px) {
+  .short { display:inline }
+  .long { display:none }
+  .tilelabel small { font-size:10px }
+  .gallery { gap:6px }
+  .framehead h3 { font-size:14px }
+  .key, .sub, figcaption { font-size:12px }
+  .thumbs { gap:3px }
+  #play { min-width:62px; padding:6px }
+  .playback { gap:6px }
+}
+@media(pointer:coarse) {
+  button,select,.arrows button { min-height:44px }
+  .arrows button { width:44px }
+}
+</style>
+<header class="header split">
+  <div>
+    <div class="eyebrow">SOHO / LASCO</div>
+    <h1>Kreutz through the year</h1>
+    <p class="sub">Motion at reported positions · 1 Jan 2024 – 20 Dec 2026</p>
+  </div>
+  <div class="row tools">
+    <div class="paired" role="group" aria-label="Coronagraph">
+      <button id="c2">C2</button><button id="c3">C3</button>
+    </div>
+    <select id="year" aria-label="Observation year">
+      <option value="all">All years</option><option>2024</option><option>2025</option><option>2026</option>
+    </select>
+  </div>
+</header>
+<div hidden id="provisional" class="prelim">Incomplete sample · collection in progress</div>
+<main>
+  <section class="chart" aria-label="Calendar month comparison">
+    <div class="split">
+      <h2 id="heading">Days with a moving source</h2>
+      <div class="row tools">
+        <span class="key">Motion recovered</span>
+        <span class="key muted">All days tested</span>
+        <button id="tour" aria-pressed="false">Play year</button>
+      </div>
+    </div>
+    <div class="bars" id="bars" role="group" aria-label="Choose a month"></div>
+    <p class="sub" id="sensitivity"></p>
+  </section>
+  <section id="explorer">
+    <div class="split selection">
+      <div aria-live="polite"><h2 id="month"></h2><p class="sub" id="sample"></p></div>
+      <div class="row arrows" id="arrows">
+        <button id="prev" aria-label="Previous date in this month">←</button>
+        <select id="dates" aria-label="Observation date"></select>
+        <button id="next" aria-label="Next date in this month">→</button>
+      </div>
+    </div>
+    <div class="empty" id="empty" hidden></div>
+    <div class="frames" id="viewer">
+      <figure>
+        <div class="split framehead">
+          <h3>Solar north up</h3>
+          <label><input type="checkbox" id="other" checked>Other months</label>
+        </div>
+        <div class="field">
+          <img id="locator" alt="">
+          <svg id="tracks" role="img" aria-label="Tracks measured in the selected LASCO field"></svg>
+          <span class="tag" id="where"></span>
+        </div>
+        <figcaption>
+          <div class="split">
+            <span id="trackkey"></span>
+            <a id="report" target="_blank" rel="noopener">Sungrazer report</a>
+          </div>
+          <p class="locator-info">Each line follows a track to its final dot. The <b>box</b> shows the close-up on exposure 3. The circle marks the Sun’s approximate size behind the mask.</p>
+        </figcaption>
+      </figure>
+      <figure>
+        <div class="split framehead">
+          <h3 id="zoom">Close-up</h3>
+          <div class="paired" role="group" aria-label="Image processing">
+            <button id="clean">Enhanced</button><button id="plain">Exposure</button>
+          </div>
+        </div>
+        <div class="closeup">
+          <canvas id="stamp" role="img" aria-label="Fixed region of sky through six LASCO exposures"></canvas>
+          <div class="marker" id="mark" aria-hidden="true"></div>
+          <span class="tag" id="clock"></span>
+        </div>
+        <figcaption>
+          <div class="split">
+            <label><input type="checkbox" id="guide" checked>Track guide</label>
+            <a id="fits" target="_blank" rel="noopener">Original FITS</a>
+          </div>
+          <div class="playback">
+            <button id="play">Play</button>
+            <div class="thumbs" id="thumbs" role="group" aria-label="Choose exposure"></div>
+          </div>
+        </figcaption>
+      </figure>
+    </div>
+  </section>
+  <section class="annual">
+    <div class="split">
+      <h2>Where the tracks appear</h2>
+      <span class="sub">Each tile shows one southern field with that month’s paths overlaid.</span>
+    </div>
+    <div class="gallery" id="gallery" role="group" aria-label="Compare the months"></div>
+  </section>
+  <details>
+    <summary>How the images and counts were made</summary>
+    <p id="totals"></p>
+    <p><strong>What counts.</strong> We used the project’s Sungrazer reports tagged Kreutz in C2 and C3, filed within 48 hours of the first observation. We required two distinct times and excluded withdrawals. A day counts once per camera, by the first reported observation in UTC, even with several reports. Each day shows the strongest qualifying sequence.</p>
+    <p><strong>Selection effects.</strong> This is a targeted check of reports. Busy observers, camera coverage, missed faint objects and other telescopes all affect the sample. A blank month means no qualifying example here. The bars do not measure the intrinsic arrival rate or the live watcher’s efficiency. December 2026 ends on the 20th.</p>
+    <p><strong>Motion check.</strong> Six standard 1024 × 1024 exposures span up to 110 minutes. We fit a short line near the reported positions with no month or orbit filter. It must move relative to the Sun and stars, have usable pixels in at least five frames and a positive signal above the threshold in at least four. We drop the strongest frame from the score, require a score of at least 5.5, beat every nearby comparison track and beat the score from reversing the six exposures. A match can still be a different object.</p>
+    <p id="controls"></p>
+    <p><strong>Reading the pictures.</strong> The locator uses a radial contrast stretch. Paths from separate dates are drawn on the selected field. Each close-up stays fixed on the sky. Exposure shows offset- and exposure-corrected intensity with a logarithmic stretch. Enhanced suppresses the diffuse corona and subtracts a median aligned on the stars. Each mode keeps its stretch over all six images. Black areas can mark missing pixels or the detector edge. The dashed guide follows the fit, including weak frames. Playback steps through real exposures at equal screen intervals.</p>
+    <p id="match"></p>
+    <p><strong>Sources.</strong> SOHO is a project of international cooperation between ESA and NASA. Images from the <a href="https://umbra.nascom.nasa.gov/pub/lasco_level05/" target="_blank" rel="noopener">SOHO/LASCO archive</a>. Report positions and designations from the <a href="https://sungrazer.nrl.navy.mil/" target="_blank" rel="noopener">Sungrazer Project</a>, its <a href="https://sungrazer.nrl.navy.mil/sites/sungrazer/files/confs/conf_2024.txt" target="_blank" rel="noopener">2024 list</a> and <a href="https://sungrazer.nrl.navy.mil/site_updates" target="_blank" rel="noopener">2025 bulletins</a>.</p>
+  </details>
+</main>
+<footer class="sub split">
+  <span>SOHO / LASCO · ESA &amp; NASA · All times UTC</span>
+  <a id="csv" download href="measurements.csv">Download measurements (CSV)</a>
+</footer>
+<script>
+const data = /*SEASON_DATA*/;
+const el = id => document.getElementById(id);
+const months = "January February March April May June July August September October November December".split(" ");
+const monthOf = event => +event.time.slice(5,7) - 1;
+const dayOf = event => event.time.slice(0,10);
+const datetime = iso => iso.slice(0,19).replace("T"," ") + " UTC";
+const setPressed = (item, selected) => item.setAttribute("aria-pressed", String(selected));
+const button = (name, action) => {
+  const item = document.createElement("button");
+  item.setAttribute("aria-label", name);
+  item.onclick = action;
+  return item;
+};
+const prefersStill = matchMedia("(prefers-reduced-motion: reduce)");
+let camera = "c2", year = "all", month = 10, frame = 0, mode = 0;
+let current, events, counts, byMonth, days, strip, timer;
+let playing = false, touring = false, previousPlay = false;
+const count = key => counts.reduce((sum, c) => sum + c[key], 0);
+const preferred = {c2:"2026-11-22", c3:"2026-11-08"};
+function representative(group) {
+  return group.find(e => dayOf(e) === preferred[camera]) ||
+    [...group].sort((a,b) => b.score - a.score || b.median - a.median)[0];
+}
+function drawTracks(svg, item, group, small = false) {
+  const {half,sun,radius} = data[camera];
+  const coord = (x,axis) => x - sun[axis] + half;
+  svg.replaceChildren();
+  svg.setAttribute("viewBox", [0,0,2*half,2*half].join(" "));
+  function add(tag, attrs) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k,v] of Object.entries(attrs)) node.setAttribute(k,v);
+    svg.appendChild(node);
+  }
+  function track(event, style) {
+    const points = event.xy.map(([x,y]) => coord(x,0) + "," + coord(y,1)).join(" ");
+    add("polyline", {points, class:"path " + style});
+    if (style !== "ghost") {
+      const [x,y] = event.xy.at(-1);
+      add("circle", {cx:coord(x,0),cy:coord(y,1),r:small ? 10 : 6,
+                     fill:style === "active" ? "white" : "var(--focus)"});
+    }
+  }
+  add("circle", {cx:half,cy:half,r:radius,class:"disk"});
+  if (!small && el("other").checked) {
+    for (const e of events) if (monthOf(e) !== month) track(e, "ghost");
+  }
+  for (const e of group) if (small || item !== e) track(e, "");
+  if (!small) {
+    track(item, "active");
+    add("rect", {x:coord(item.origin[0]-.5,0),y:coord(item.origin[1]-.5,1),
+                 width:item.size,height:item.size,class:"box"});
+  }
+}
+function switchMonth(m, scroll) {
+  endTour();
+  selectMonth(m);
+  if (scroll) el("explorer").scrollIntoView({block:"start"});
+}
+function plot() {
+  const cam = data[camera];
+  const label = camera.toUpperCase();
+  document.documentElement.dataset.camera = camera;
+  setPressed(el("c2"), camera === "c2");
+  setPressed(el("c3"), camera === "c3");
+  el("year").value = year;
+  counts = year === "all" ? cam.counts : cam.annual[year];
+  events = cam.events.filter(e => year === "all" || e.time.startsWith(year));
+  byMonth = counts.map((c,m) => events.filter(e => monthOf(e) === m));
+  const top = Math.max(1, ...counts.map(c => c.tested));
+  el("heading").textContent = label + " · " + count("passed") + " days with motion";
+  const known = cam.check;
+  el("sensitivity").textContent = known.total ? "Across all years, the check recovered " + known.passed +
+    " of " + known.total + " " + label + " reports with matching SOHO numbers. A blank can mean the signal was too faint." :
+    "Only reported positions were tested. A blank can mean the signal was too faint.";
+  el("tour").disabled = !events.length;
+  el("bars").replaceChildren();
+  el("gallery").replaceChildren();
+  for (const [m,c] of counts.entries()) {
+    const name = months[m].slice(0,3);
+    const description = months[m] + ", " + c.passed + " days with motion from " + c.tested + " tested";
+    const bar = button(description, () => switchMonth(m, false));
+    bar.title = description;
+    bar.innerHTML = '<b>' + c.passed + '</b><span class="bar"><i style="height:' + 100*c.tested/top +
+      '%"></i><i style="height:' + 100*c.passed/top + '%"></i></span><span class="long">' + name +
+      '</span><span class="short">' + name[0] + '</span>';
+    el("bars").append(bar);
+    const item = representative(byMonth[m]);
+    const tile = button(description, () => switchMonth(m,true));
+    const tileLabel = '<span class="tilelabel">' + name + '<small>' +
+      (item ? dayOf(item).slice(0,4) : "") + '</small></span>';
+    if (item && item.field) {
+      tile.innerHTML = '<span class="mini"><img alt=""><svg aria-hidden="true"></svg></span>' + tileLabel;
+      tile.querySelector("img").src = "data:image/jpeg;base64," + item.field;
+      drawTracks(tile.querySelector("svg"), item, byMonth[m], true);
+      tile.title = description + " · Background " + datetime(item.times[cam.index]);
+    } else {
+      tile.innerHTML = '<span class="mini none">' + (item ? "Field pending" : c.tested ?
+        "No recovery" : "No tests") + '</span>' + tileLabel;
+    }
+    el("gallery").append(tile);
+  }
+}
+function setAddress() {
+  const params = new URLSearchParams({camera, year, month:String(month+1)});
+  if (current) params.set("date",dayOf(current));
+  history.replaceState(null, "", "#" + params);
+}
+function selectMonth(m, wanted = "") {
+  month = m;
+  days = byMonth[month];
+  const c = counts[month];
+  for (const id of ["bars","gallery"]) {
+    [...el(id).children].forEach((child,i) => setPressed(child, i === month));
+  }
+  const name = months[month] + (year === "all" ? "" : " " + year);
+  el("month").textContent = name + " · " + c.passed + " of " + c.tested + " tested days";
+  el("sample").textContent = c.listed + " reported · " + c.six + " with six exposures · " +
+    c.tested + " measurable" + (month === 11 && year !== "2024" && year !== "2025" ? " · 2026 through Dec 20" : "");
+  el("empty").hidden = !!days.length;
+  el("viewer").hidden = el("arrows").hidden = !days.length;
+  el("prev").disabled = el("next").disabled = days.length < 2;
+  el("dates").replaceChildren(...days.map(e => new Option(dayOf(e) + (e.soho ? " · SOHO-" + e.soho : ""),e.id)));
+  if (!days.length) {
+    current = strip = null;
+    el("empty").textContent = c.tested ? "No track passed the motion check here." :
+      c.listed ? "No reported sequence had enough usable exposures." : "No eligible reports in this month.";
+    schedule();
+    setAddress();
+    return;
+  }
+  selectEvent(days.find(e => dayOf(e) === wanted) || representative(days));
+}
+function selectEvent(e) {
+  stopTimer();
+  current = e;
+  strip = null;
+  frame = 0;
+  el("dates").value = e.id;
+  el("locator").hidden = !e.field;
+  if (e.field) el("locator").src = "data:image/jpeg;base64," + e.field;
+  el("locator").alt = camera.toUpperCase() + " at " + datetime(e.times[data[camera].index]);
+  el("where").textContent = e.field ? datetime(e.times[data[camera].index]) : "Field pending";
+  drawTracks(el("tracks"),e,days);
+  el("report").href = e.report;
+  el("trackkey").textContent = months[month] + " · " + days.length + (days.length === 1 ? " path" : " paths") +
+    (el("other").checked ? " · others in gray" : "");
+  el("zoom").textContent = e.size + " × " + e.size + " px";
+  setAddress();
+  const source = new Image();
+  source.onload = () => {
+    if (current !== e || source.naturalWidth !== e.size * 6 || source.naturalHeight !== e.size * 2) return;
+    strip = source;
+    drawThumbs();
+    show(0);
+    schedule();
+  };
+  source.src = "data:image/png;base64," + e.strip;
+}
+function paint(canvas,i) {
+  const size = current.size;
+  canvas.width = canvas.height = size;
+  canvas.getContext("2d").drawImage(strip,i * size,mode * size,size,size,0,0,size,size);
+}
+function drawThumbs() {
+  if (!strip) return;
+  [...el("thumbs").children].forEach((btn,i) => {
+    btn.setAttribute("aria-label","Exposure " + (i+1) + ", " + datetime(current.times[i]));
+    btn.title = datetime(current.times[i]);
+    paint(btn.firstElementChild,i);
+  });
+}
+function show(i) {
+  if (!strip) return;
+  frame = i;
+  paint(el("stamp"),i);
+  el("clock").textContent = (i+1) + " / 6 · " + datetime(current.times[i]);
+  el("fits").href = current.urls[i];
+  el("fits").textContent = "FITS · " + current.urls[i].split(/[_/]/).pop();
+  const [x,y] = current.xy[i].map((p,j) => 100*(p - current.origin[j] + .5)/current.size);
+  const guide = el("mark");
+  guide.hidden = !el("guide").checked || x < 0 || y < 0 || x > 100 || y > 100 || current.values[i] == null;
+  guide.style.left = x + "%";
+  guide.style.top = y + "%";
+  guide.classList.toggle("edge", current.values[i] < 1.5);
+  [...el("thumbs").children].forEach((btn,j) => setPressed(btn, i === j));
+}
+function setMode(n) {
+  mode = n;
+  setPressed(el("clean"),mode === 0);
+  setPressed(el("plain"),mode === 1);
+  drawThumbs();
+  show(frame);
+}
+function stopTimer() {
+  clearTimeout(timer);
+}
+function endTour() {
+  if (!touring) return;
+  touring = false;
+  el("tour").textContent = "Play year";
+  setPressed(el("tour"),false);
+  setPlaying(previousPlay);
+}
+function nextMonth() {
+  if (month < 11) selectMonth(month + 1);
+  else endTour();
+}
+function schedule() {
+  stopTimer();
+  if (document.hidden || !playing) return;
+  if (touring && !current) timer = setTimeout(nextMonth,1500);
+  if (!strip) return;
+  timer = setTimeout(() => {
+    if (touring && frame === 5) return nextMonth();
+    show((frame + 1) % 6);
+    schedule();
+  },frame === 5 ? 1050 : 590);
+}
+function setPlaying(on) {
+  playing = on;
+  el("play").textContent = on ? "Pause" : "Play";
+  schedule();
+}
+function readAddress() {
+  endTour();
+  const params = new URLSearchParams(location.hash.slice(1));
+  camera = params.get("camera") === "c3" ? "c3" : "c2";
+  year = Object.hasOwn(data[camera].annual,params.get("year")) ? params.get("year") : "all";
+  plot();
+  const requested = events.find(e => dayOf(e) === params.get("date"));
+  const number = Number(params.get("month"));
+  const m = Number.isInteger(number) && number >= 1 && number <= 12 ? number - 1 : 10;
+  selectMonth(requested ? monthOf(requested) : m, params.get("date"));
+}
+el("totals").innerHTML = "<strong>Across both cameras and all years.</strong> " + data.n +
+  " reports met the date and position criteria. " + data.full + " had a six-frame sequence, " +
+  data.usable + " could be tested and " + data.matched + " passed. The chart groups them by UTC day.";
+el("controls").textContent = "As a check, " + data.reverse + " sequences passed the same thresholds when played backwards " +
+  "before comparing directions. A bright source can pass both ways. This check is not a false-positive rate.";
+el("match").textContent = "SOHO numbers mark exact matches to unambiguous Kreutz entries by camera and report timestamp " +
+  "in published lists covering January 2024 through August 2025. " + data.confirmed +
+  " passing reports matched across both cameras. Later reports and other unmatched observations have no number here.";
+el("provisional").hidden = !data.provisional;
+el("csv").hidden = data.provisional;
+for (const cam of ["c2","c3"]) {
+  el(cam).onclick = () => {
+    if (camera === cam) return;
+    endTour();
+    camera = cam;
+    plot();
+    selectMonth(month);
+  };
+}
+el("year").onchange = () => {
+  endTour();
+  year = el("year").value;
+  plot();
+  selectMonth(month,current ? dayOf(current) : "");
+};
+el("other").onchange = () => {
+  if (current) {
+    drawTracks(el("tracks"),current,days);
+    el("trackkey").textContent = el("trackkey").textContent.split(" · others")[0] +
+      (el("other").checked ? " · others in gray" : "");
+  }
+};
+el("guide").onchange = () => show(frame);
+el("clean").onclick = () => setMode(0);
+el("plain").onclick = () => setMode(1);
+el("tour").onclick = () => {
+  if (touring) return endTour();
+  previousPlay = playing;
+  touring = true;
+  el("tour").textContent = "Stop year";
+  setPressed(el("tour"), true);
+  setPlaying(true);
+  selectMonth(0);
+};
+el("play").onclick = () => {
+  const resume = !playing;
+  endTour();
+  setPlaying(resume);
+};
+function stepDate(delta) {
+  endTour();
+  selectEvent(days[(el("dates").selectedIndex + days.length + delta) % days.length]);
+}
+el("dates").onchange = () => stepDate(0);
+el("prev").onclick = () => stepDate(-1);
+el("next").onclick = () => stepDate(1);
+for (let i = 0; i < 6; i++) {
+  const thumb = button("Exposure " + (i+1), () => {
+    endTour();
+    setPlaying(false);
+    show(i);
+  });
+  thumb.append(document.createElement("canvas"));
+  el("thumbs").append(thumb);
+}
+document.addEventListener("visibilitychange", schedule);
+window.addEventListener("hashchange", readAddress);
+prefersStill.addEventListener("change",e => { if (e.matches) { endTour(); setPlaying(false) } });
+setMode(0);
+setPlaying(!prefersStill.matches);
+readAddress();
+</script>
+</html>
