@@ -780,7 +780,9 @@ def test_follow_up_rejects_what_does_not_lie_on_a_line(monkeypatch, tmp_path):
     logged, remembered = [], []
     monkeypatch.setattr(live, "log", lambda kind, track, decided, **extra: logged.append((kind, extra.get("note"))))
     monkeypatch.setattr(live, "remember", lambda c, why: remembered.append(why))
-    seq = types.SimpleNamespace(times=[t0 + timedelta(minutes=15 * k) for k in range(6)])
+    # the stars drift (+1.9,0) px a frame (rows down, cols)
+    seq = types.SimpleNamespace(times=[t0 + timedelta(minutes=15 * k) for k in range(6)], shape=(1920, 2048),
+                                _displacement=lambda j, i: lambda r, c: (np.float32(0.0), np.float32(1.9)))
 
     def pending(points):
         return {"alert": str(tmp_path / "x.json"), "track": [], "others": [], "known": None, "points": list(points),
@@ -813,6 +815,12 @@ def test_follow_up_rejects_what_does_not_lie_on_a_line(monkeypatch, tmp_path):
     monkeypatch.setattr(live, "measure", lambda *a, **k: [(seq.times[4], 1247.2, 1625.1, 6.0)])
     keep = live.follow_up(seq, 4, [pending(still)], None)
     assert keep == [] and logged[-1][0] == "rejected" and "stationary" in logged[-1][1]
+    # five frames moving with the stars: rejected, and remembered so it isn't raised again
+    star = [(seq.times[k], 236.0 + 2.2 * k, 168.0, 6.0) for k in range(4)]
+    monkeypatch.setattr(live, "measure", lambda *a, **k: [(seq.times[4], 236.0 + 2.2 * 4, 168.0, 6.0)])
+    keep = live.follow_up(seq, 4, [pending(star)], None)
+    assert keep == [] and logged[-1][0] == "rejected" and "moves with the stars" in logged[-1][1]
+    assert remembered[-1].startswith("auto: moves with the stars")
 
 
 def test_occulted_r_is_where_the_valid_data_starts():
