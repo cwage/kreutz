@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CCOR-2 · Inspect motion</title>
+<style>
+  :root { color-scheme: dark; --dim: #a3afc1; --line: #34404e; --blue: #89d8ff; }
+  * { box-sizing: border-box; }
+  body { background: #0d1015; color: #edf1f6; font: 15px/1.45 system-ui, sans-serif;
+         max-width: 960px; margin: auto; padding: clamp(12px, 3vw, 30px); }
+  header, .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  header { justify-content: space-between; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+  h1, h2 { font-size: 17px; margin: 0; font-weight: 600; }
+  #utc, #positions, #count { font: 14px/1.55 ui-monospace, monospace; }
+  #utc { color: var(--blue); }
+  main { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(245px, 1fr); gap: 24px; margin-top: 16px; }
+  button { background: #1a222d; color: inherit; border: 1px solid var(--line); border-radius: 6px;
+           padding: 7px 12px; min-height: 38px; font: inherit; cursor: pointer; }
+  button[aria-pressed=true], #play { background: var(--blue); color: #0d161f; border-color: transparent; }
+  button:disabled { color: #7d8796; cursor: default; }
+  button:focus-visible, input:focus-visible { outline: 2px solid #ffc067; outline-offset: 2px; }
+  #stage { position: relative; margin: 10px 0; }
+  canvas { display: block; width: 100%; image-rendering: pixelated; cursor: crosshair; touch-action: manipulation; }
+  #spot { position: absolute; width: 7%; aspect-ratio: 1; border: 2px solid #ffc067; border-radius: 50%;
+          pointer-events: none; transform: translate(-50%,-50%); box-shadow: 0 0 2px black; }
+  input { flex: 1; min-width: 50px; accent-color: var(--blue); }
+  p { margin: 9px 0; color: var(--dim); font-size: 14px; }
+  #positions { min-height: 72px; border-block: 1px solid var(--line); padding: 10px 0; color: var(--blue);
+               white-space: pre-wrap; user-select: all; }
+  @media (max-width: 720px) { main { grid-template-columns: 1fr; gap: 12px; } button { padding-inline: 9px; } }
+</style>
+<header><h1>CCOR-2 · Inspect motion</h1><span id="utc"></span></header>
+<main>
+  <section>
+    <div class="bar" id="views">
+      <button aria-pressed="true">Significance</button><button aria-pressed="false">Difference</button><button aria-pressed="false">Raw</button>
+    </div>
+    <div id="stage"><canvas id="field" aria-label="Fixed CCOR-2 crop"></canvas><span id="spot" hidden></span></div>
+    <div class="bar">
+      <button id="prev" aria-label="Previous frame">◀</button><button id="play">Play</button>
+      <button id="next" aria-label="Next frame">▶</button>
+      <input type="range" id="frame" min="0" value="0" aria-label="Frame"><span id="count"></span>
+    </div>
+    <p id="info"></p>
+    <p>Space plays or pauses. Use the arrow keys to step through the frames.</p>
+  </section>
+  <section>
+    <h2>Your measurements</h2>
+    <p>The field stays fixed. Look for a compact spot moving smoothly across several exposures.
+      Pause and click only where you can see it. A second click moves that frame’s mark.</p>
+    <button id="remove" disabled>Remove this mark</button>
+    <pre id="positions">No marks yet.</pre>
+    <p id="motion" aria-live="polite"></p>
+    <p>UTC · Full image pixels from the top left. Marks stay in this tab until you reload it.
+      Check current reports before filing. Nothing is submitted here.</p>
+  </section>
+</main>
+<script>
+const data = /*EXPOSURES*/null;
+const $ = id => document.getElementById(id);
+const canvas = $('field'), ctx = canvas.getContext('2d'), sheet = new Image();
+const views = Array.from($('views').children);
+const help = ['Filtered frames with stars removed.', 'Raw frames minus the median of the displayed exposures.', 'Raw detector counts with a common contrast stretch.'];
+const {times, side, origin} = data, n = times.length, marks = new Map();
+let i = 0, view = 0, timer = null;
+canvas.width = canvas.height = side;
+$('frame').max = n - 1;
+function draw() {
+  ctx.drawImage(sheet, view * side, i * side, side, side, 0, 0, side, side);
+  $('utc').textContent = times[i].replace('T', ' ') + ' UTC';
+  $('info').textContent = help[view];
+  $('frame').value = i;
+  $('count').textContent = (i + 1) + ' / ' + n;
+  const mark = marks.get(i);
+  $('remove').disabled = !mark;
+  $('spot').hidden = !mark;
+  if (mark) {
+    $('spot').style.left = (mark.x + 0.5) / side * 100 + '%';
+    $('spot').style.top = (mark.y + 0.5) / side * 100 + '%';
+  }
+}
+function pause() {
+  clearInterval(timer);
+  timer = null;
+  $('play').textContent = 'Play';
+}
+function step(d) { i = (i + n + d) % n; draw(); }
+function toggle() {
+  if (timer !== null) return pause();
+  timer = setInterval(() => step(1), 330);
+  $('play').textContent = 'Pause';
+}
+function update() {
+  const keys = [...marks.keys()].sort((a,b) => a - b);
+  const rows = keys.map(k => {
+    const {x,y} = marks.get(k);
+    const [o,dx,dy] = data.axes ? data.axes[k] : [origin,[1,0],[0,1]];
+    const pixel = j => Math.round(o[j] + dx[j]*x + dy[j]*y);
+    return times[k].slice(0,16).replace('T',' ') + '   ' + pixel(0) + '   ' + pixel(1);
+  });
+  $('positions').textContent = rows.join('\n') || 'No marks yet.';
+  let summary = '';
+  if (keys.length >= 2) {
+    const a = keys[0], b = keys[keys.length-1], first = marks.get(a), last = marks.get(b);
+    const hours = (Date.parse(times[b]+'Z') - Date.parse(times[a]+'Z')) / 3600000;
+    const dist = Math.hypot(first.x - last.x, first.y - last.y);
+    summary = keys.length + ' frames · ' + dist.toFixed(1) + ' px between endpoints · ' + (dist/hours).toFixed(1) + ' px/h';
+  }
+  $('motion').textContent = summary;
+  draw();
+}
+sheet.onload = () => {
+  views.forEach((button, j) => button.onclick = () => {
+    view = j;
+    views.forEach((b, k) => b.setAttribute('aria-pressed', String(k === view)));
+    draw();
+  });
+  $('play').onclick = toggle;
+  $('prev').onclick = () => { pause(); step(-1); };
+  $('next').onclick = () => { pause(); step(1); };
+  $('frame').oninput = e => { pause(); i = Number(e.target.value); draw(); };
+  $('remove').onclick = () => { pause(); marks.delete(i); update(); };
+  canvas.onclick = e => {
+    if (timer !== null) return pause();
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.floor((e.clientX - rect.left) * side / rect.width);
+    const y = Math.floor((e.clientY - rect.top) * side / rect.height);
+    if (ctx.getImageData(x, y, 1, 1).data[0] === 0) return;
+    marks.set(i, {x,y});
+    update();
+  };
+  document.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault(); pause(); step(e.key === 'ArrowRight' ? 1 : -1);
+    } else if (e.key === ' ' && e.target.tagName !== 'BUTTON') {
+      e.preventDefault(); toggle();
+    }
+  });
+  draw();
+};
+sheet.onerror = () => { $('info').textContent = 'Could not decode the exposures.'; };
+sheet.src = 'data:image/png;base64,' + data.png;
+</script>
+</html>

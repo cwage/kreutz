@@ -11,11 +11,13 @@ NTFY_TOPIC (docker-compose.yml passes both through from the host). The
 message is terse on purpose: nothing can be done from a phone, so it says
 what fired and gives the kreutz.report command to run at a computer,
 which measures the object and prints the block for Sungrazer's form.
+With --review-pages the watcher can also request a visual check of a
+faint track. REVIEW carries the animation, never the reporting form.
 A comet somebody has already reported in this instrument (the file's
 "known") gets nothing at any stage: there's nothing to do about it, and
 the status page has it. (It had one low-priority message at confirmation,
-which was noise.) Nor does a candidate that passed the gates with a weak
-stack (the file's "page": "watching"): it pages REPORT if the stack gets
+which was noise.) By default a candidate that passed the gates with a weak
+stack (the file's "page": "watching") stays silent. It pages REPORT if the stack gets
 there or the follow-up confirms it, and the low "watching, no action"
 message it had was noise, eleven in five days (2026-11-10..14) and every
 one faded unreported. Nor does a candidate that doesn't move like a sungrazer (the
@@ -39,28 +41,49 @@ a comet crossing it would.
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .instrument import CURRENT as INSTRUMENT
 
 
-def _send(server, topic, title, lines, priority, tags, click=None):
+def _send(server, topic, title, lines, priority, tags, *, click=None, gif=None):
     headers = {"Title": title, "Priority": priority, "Tags": tags,
                # a header can't hold newlines; ntfy turns a literal \n into one
                "Message": "\\n".join(lines)}
     if click:
         headers["Click"] = click  # tapping the page opens the watcher's status page
-    req = urllib.request.Request(f"{server}/{topic}", data=b"", headers=headers, method="POST")
+    body = b""
+    if gif:
+        try:
+            body = gif.read_bytes()
+        except OSError:
+            print("review animation unavailable, sending text", file=sys.stderr)
+        if body:
+            headers.update({"Filename": gif.name, "Content-Type": "image/gif"})
+    req = urllib.request.Request(f"{server}/{topic}", data=body, headers=headers, method="PUT" if body else "POST")
     with urllib.request.urlopen(req, timeout=60) as r:
         print(f"notified {server}: HTTP {r.status}")  # the topic is the secret; keep it out of the log
+
+
+def is_review(d):
+    return isinstance(d, dict) and d.get("review") and not d.get("known") and (
+        d.get("kind") == "shortlist" or
+        (d.get("kind") is None and d.get("paged") and d.get("page") == "watching"))
+
+
+def prior_hint(prior):
+    return (f"Check earlier {prior['telescope']} report {prior['id']} "
+            f"({prior['posted_utc'][:16].replace('T', ' ')} UTC, shared orbit template within {prior['rms_px']} px RMS)")
 
 
 def compose(d, name):
     """(title, lines, priority, tags) for an alert or confirmed file's
     contents, or None when nothing should be sent: a comet somebody has
     already reported in this instrument gets nothing, nor does one that
-    passed the gates with a weak stack ("watching") until the stack reads
+    passed the gates with a weak stack ("watching", unless selected for REVIEW) until the stack reads
     real or it's confirmed, and a candidate the watcher didn't page (off
     sunward, too slow, off any Kreutz orbit, or found by the orbit search
     alone without --orbit-pages) none until it's confirmed, and then a
@@ -77,6 +100,24 @@ def compose(d, name):
     far = isinstance(d, dict) and (d.get("paged") is False if "paged" in d else d.get("near_lane") is False)
     if far and not confirmed:
         return None
+    if is_review(d):
+        where = f"{c['time'][:10]} {c['time'][11:16]} UTC at ({c['x']:.0f},{c['y']:.0f})"
+        st = d["stack"]
+        evidence = "One 8-frame window plus 4 earlier exposures" if d.get("method") == "earlier" else f"{len(track)} windows"
+        if d.get("later"):
+            where += " north up"
+            evidence += f" plus {d['later']['n']} later exposures through {d['through'][11:16]} UTC (z {d['later']['z']})"
+        warning = ["Live report lookup failed."] if d.get("reports_checked") is False else []
+        if d.get("possible_return"):
+            warning.append(prior_hint(d["possible_return"]) + ".")
+        return (f"{who}: REVIEW faint track",
+                [where, f"{evidence}, stack z {st['z']} over {st['n']} frames.",
+                 f"Motion ({c['vx']:+.1f},{c['vy']:+.1f}) px/frame, {d['flow_deg']} deg off lane flow.",
+                 *warning,
+                 "Unconfirmed. Check motion in the left two panels and compare current reports."],
+                "default", "comet,eyes")
+    if isinstance(d, dict) and d.get("kind") == "shortlist":
+        return None
     # Files from a watcher that stacks (live.track_stack): the verdict is
     # the stack's, and the page carries the evidence and the form block.
     # A confirmation of a candidate a gate held goes the old way below: the
@@ -84,7 +125,11 @@ def compose(d, name):
     # real stack lifted, which pages as kind "report"). Ruan's comet back in
     # C3 on 2026-11-12, held at 20 deg off sunward with no report attached,
     # would otherwise have paged "REPORT, confirmed" urgently on confirmation.
-    if isinstance(d, dict) and (d.get("kind") == "report" or d.get("page") or (confirmed and "stack" in d and not far)):
+    # An orbit or line hold can also get an urgent confirmation. Include
+    # the same prior-report warning there, and keep a second page quiet.
+    prior = confirmed and d.get("possible_return") and (d.get("found_by") == "orbit" or d.get("on_line"))
+    if isinstance(d, dict) and (d.get("kind") == "report" or d.get("page") or prior
+                               or (confirmed and "stack" in d and not far)):
         return verdict_page(d, who, others, confirmed)
     hint = f"likely {others[0]['reporter']}'s ({others[0]['telescope']})" if others else "no report anywhere"
     if isinstance(d, dict) and d.get("revived"):
@@ -141,7 +186,10 @@ def evidence(d, others):
         gates.append(f"orbit rms {d['orbit_rms']}\"")
     if gates:
         bits.append(", ".join(gates))
-    bits.append(f"likely {others[0]['reporter']}'s ({others[0]['telescope']})" if others else "no report anywhere")
+    if d.get("possible_return"):
+        bits.append(prior_hint(d["possible_return"]))
+    else:
+        bits.append(f"likely {others[0]['reporter']}'s ({others[0]['telescope']})" if others else "no report anywhere")
     return "; ".join(bits) + "."
 
 
@@ -156,6 +204,10 @@ def verdict_page(d, who, others, confirmed):
     where = f"{INSTRUMENT.label} {d['track'][0]['time'][11:16]}-{d['track'][-1]['time'][11:16]} UTC"
     block = ["Form (" + INSTRUMENT.telescope + ", Kreutz, " + d['track'][-1]['time'][:10] + "):"] + \
         (d.get("report") or [])
+    if (d.get("possible_return") and not d.get("report_paged")
+            and (d.get("kind") == "report" or confirmed or d.get("page") == "report")):
+        return (f"{who}: check earlier report", [f"{where}. {evidence(d, others)}"] + block,
+                "default", "comet,clipboard")
     if d.get("kind") == "report":
         why = [d["why"]] if d.get("why") else []
         return (f"{who}: REPORT, stack says real" if not others else f"{who}: stack says real, likely known",
@@ -213,7 +265,24 @@ def post(alert_path):
         when = "" if isinstance(d, dict) and d.get("known") else " at the candidate stage"
         print(f"{p.name}: {held_because(d)}{when}; not notifying")
         return
-    _send(server, topic, *msg, click=status_url())
+    # Only the animation next to this decision, never a path supplied
+    # by a report. A server can disable uploads or cap their size.
+    gif = p.with_suffix(".gif") if is_review(d) else None
+    try:
+        _send(server, topic, *msg, click=status_url(), gif=gif)
+    except urllib.error.HTTPError as e:
+        if not gif or e.code not in (400, 405, 413, 415, 507):
+            raise
+        print(f"review upload rejected (HTTP {e.code}), sending text", file=sys.stderr)
+        _send(server, topic, *msg, click=status_url())
+    # This is when ntfy accepted the message, independent of the time
+    # the watcher decided or whether the recipient has read it.
+    if p.parent.name in ("alerts", "shortlist"):
+        receipt = {"accepted_utc": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds"),
+                   "file": f"{p.parent.name}/{p.name}", "priority": msg[2],
+                   "review": bool(is_review(d))}
+        with (p.parent.parent / "pages.jsonl").open("a") as fh:
+            fh.write(json.dumps(receipt) + "\n")
 
 
 def status_url():

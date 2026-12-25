@@ -3,6 +3,9 @@
 Written 2026-10-27 for an agent picking this up. The live watchers are
 running; read "Ground rules" before touching anything.
 
+See also the [December CCOR-2 replay](#ccor-2-review-experiments-2026-12-20)
+for the updated review rules, timing and remaining misses.
+
 ## The question
 
 Several Sungrazer reports, mostly Jiangao Ruan's and Eryk Banach's, are of
@@ -126,3 +129,304 @@ None of the open misses (Ruan x2, Banach Oct 8/13, Kaszczyk) is in plain differe
 1. **Audit bookkeeping:** where a reporter has posted a Correction (and Additional Observations), use those points instead of the superseded ones when listing "missed" reports. Banach Oct 6 is a detection, not a miss. Cheap, and no false-alarm cost.
 2. **CCOR-2 star-masked frames:** either normalize each stack by sqrt(number of unmasked frames), or shrink STAR_MASK_R for CCOR-2 from 10 toward 6. For Kaszczyk the first gives 9.1/sqrt(6) = 3.7 instead of 3.2. That is small, and it doesn't make that case a detection. Both change what reaches the alert rules near stars: the 10 px mask was set because star rings caused 14 of 22 false tracks on 10-16. So this needs a `threshold-replay.py` comparison over the CCOR-2 n8 runs, which requires re-running the search with the change. That was not done.
 3. **Not recommended on this evidence:** larger DoG scales or binning as a replacement, and a second (extended) scale. The second scale would add trials, and it only helped a comet we already had. Longer orbit-shaped windows (16-24 frames) raise the fragment to ~4.5-5. That only matches the noise peaks of a +-100 px box, so it is not worth pursuing without a proper false-alarm replay of orbit16/orbit24 runs.
+
+## CCOR-2 review experiments, 2026-12-20
+
+The October question has two answers in this sample. Several reports
+still sit inside the local noise. In other cases there was a moving spot
+well before the post, but the watcher was waiting for more windows or
+had no orbit template close enough to follow it. In the recorded
+Dec 1–19 CCOR-2 log the matches to the Dec 5, 14 and 17 first posts all
+came late. In the Nov 22 log one track was detected at 01:45 UTC before
+the 02:25 post and held back. An earlier prompt to *look* would have
+been useful even without a confirmed track.
+
+[Early visual review on CCOR-2](../README.md#early-visual-review-on-ccor-2)
+describes the switches and how to inspect an animation. These experiments
+used local files with network access disabled. No live messages or reports
+were sent. For local examples, open
+`data/replay/review-20261220/index.html` in this checkout.
+The November 19 comparison has its own entry point at
+`data/replay/review-20261220/nov19/index.html`.
+The files under `data/` are local results and are excluded from git.
+
+### What the orbit grid covers
+
+`scripts/orbit-coverage.py` uses one template and one perihelion time for a
+whole arc. The table counts arcs within four pixels RMS, binned by first
+exposure. The first column of counts uses the original 45 templates. The
+second uses 171, including those 45.
+
+| CCOR-2 sample | Original | Expanded |
+|---|---:|---:|
+| October reports | 14/14 | 14/14 |
+| November reports | 8/17 | 17/17 |
+| December reports through the 20th | 5/12 | 11/12 |
+| First eight measured positions of each rendered track, all three months | 7/11 | 10/11 |
+
+The report sample uses non-retracted Potential Comet reports explicitly
+labelled Kreutz, with at least two points, posted within 24 hours of the
+first point. Several people can report one object. Those 42 of 43 arcs
+are a measure of geometry only. The grid was chosen after looking at
+these months. Brightness, gaps, stars and competition from other peaks
+can still prevent detection. All 11 measured arcs were within 5.26 pixels
+on the expanded grid. The original sector and the fit that assigns a
+reported identity keep their previous calibration.
+
+A check of the path through the stack matters. Two adjacent endpoints
+can look good while a line through them misses the start of the stack.
+The review check samples the first, middle and last contributing times.
+In early trials, three unmatched prompts on Nov 20, Dec 14 and Dec 19
+were 8.35, 32.27 and 13.38 pixels RMS away from the nearest trial across
+that span. The eight archived examples ranged from 0.45 to 3.27 pixels.
+This motivated a six-pixel ceiling for a review and four for a single
+window supported by earlier exposures.
+
+### Timing the replay
+
+Use [the offline replay and score commands](../README.md#how-much-time-was-there-to-inspect-a-candidate)
+with the eight-frame search, threshold 6, one missed link allowed,
+shortlist 5.0:4, orbit threshold 6, long orbit stack 16:7.0 and
+`--review-pages`. The replay exposes frames by their original file times.
+`--as-of` restricts the daily lane to earlier dates and checks reports
+available by each simulated lookup. The private output includes its own
+log and any newly computed maps. `--raw-from` controls where to stop using
+cached maps. Those older maps must come from a comparable archive.
+
+For 1,805 Dec 1–19 exposures arriving within an hour, the median time
+to a local file was 16 minutes 13 seconds. Among 41 recorded decisions
+made within ten minutes of the last file landing, the median additional
+wait was 37 seconds. The five-second local check can save part of that
+time when the independent sync has finished first. The feed still gets
+polled on its usual two-minute interval.
+
+On the Dec 18 05:45 exposure a full rebuild of the significance map
+without reuse took 24.2 seconds. With a previous overlapping window
+already processed, the same map took 3.7 seconds. All 3,252,574 finite
+pixels and the masked pixels agreed exactly. That comparison times
+`Sequence.significance` alone. Star drift was already measured in the
+warm run. The full decision timings include that work.
+
+### How often the watcher would ask for a look
+
+The 60-day CCOR-2 replay produced 15 REVIEW prompts, about one every
+four days. Thirteen matched reports. Ten preceded a matched Potential
+Comet post, two matched Known Comet Now Entering and one matched
+Additional Observations. Of the two without a direct match, the Oct 31
+spot failed to persist in 20 more frames. The [Nov 19 track](#november-19-across-three-cameras)
+has some independent support.
+
+| UTC dates in 2026 | Reviews | Unmatched reviews | Decisions before first post / matched Potential Comet posts | Early only via REVIEW |
+|---|---:|---:|---:|---:|
+| Oct 21–31 | 4 | 1 | 3/5 | 3 |
+| Nov 1–15 | 4 | 0 | 1/6 | 1 |
+| Nov 16–30 | 3 | 1 | 2/6 | 1 |
+| Dec 1–19 | 4 | 0 | 4/5 | 4 |
+| Total | 15 | 2 | 10/22 | 9 |
+
+In the original logs 3 of 20 matched Potential Comet posts had an
+actionable decision before the post. Comparing report IDs, two of the
+three also appear in the ten above. On Nov 2 the earlier decision in
+the logs matched a CCOR-1 report. The replay flagged the object earlier
+still, but matched the CCOR-2 known entry. The table below times the
+eight additional opportunities. There are no delivery receipts for
+either run.
+
+Each row used a fresh output directory, `--as-of --mirrored` and the
+settings above. The replay checked local arrivals every five seconds
+between feed polls. Its clock excluded processing time. The original
+logs span several watcher versions. The scorer also listed 17 unmatched
+Kreutz reports in the replay and 21 in the original logs, including one
+late post in each. Reports can overlap, and the replay skipped 43
+windows that spanned data gaps and one that lacked stars for alignment.
+These totals describe this archive. They cannot give a discovery rate.
+
+As a regression check, all 48 CCOR-1 candidate files from July 17–24,
+2025 matched the original run byte for byte. At threshold 6 the
+eight-frame search recovered all eight confirmed comets and the
+four-frame search recovered seven.
+
+### Time to inspect eight examples
+
+These short replays use `--mirrored --elapsed` and rebuild the most
+recent maps from the raw exposures. Times are UTC in 2026. File time
+is the last exposure's local arrival. Review time includes the search
+and making the inspection pictures. The last column is the time between
+the review decision and the first matched Potential Comet post.
+
+| Date and first reporter | Last exposure | File time | Review time | First post | Time to inspect |
+|---|---:|---:|---:|---:|---:|
+| Oct 24 Cerati | 09:15 | 09:31:12 | 09:31:31 | 09:46:21 | 14m 50s |
+| Oct 25 Cerati | 08:00 | 08:17:25 | 08:17:43 | 08:54:50 | 37m 07s |
+| Nov 7 Yang | 11:30 | 11:45:05 | 11:45:18 | 12:55:38 | 1h 10m 20s |
+| Nov 22 NEW USER | 01:15 | 01:30:30 | 01:30:43 | 02:25:02 | 54m 19s |
+| Dec 5 Stark | 00:00 | 00:21:09 | 00:21:19 | 00:30:18 | 8m 59s |
+| Dec 14 Barraclough | 15:15 | 15:30:41 | 15:30:54 | 15:37:05 | 6m 11s |
+| Dec 17 Yang | 10:30 | 10:46:09 | 10:46:25 | 14:19:25 | 3h 33m |
+| Dec 18 Banach | 05:45 | 06:01:07 | 06:01:18 | 06:05:49 | 4m 31s |
+
+Six of these cases helped set the rules. Oct 25 and Nov 7 were
+timed after the longer replays turned them up. These examples
+show how much time there could be for a look. They cannot estimate
+the fraction of comets caught.
+The file times include the original feed delay. A live report lookup,
+notification delivery and opening the viewer would take additional
+time. Even on this machine the processing time varies with load.
+
+The Dec 18 case is particularly useful for practice. The early window
+and four preceding exposures supported a line which passed within 1.4
+pixels of all five reported positions, including three follow-up points.
+The review includes predicted positions for orientation. Use the fixed
+field to check for a moving spot independently.
+
+### November 19 across three cameras
+
+The score lists the November 19 CCOR-2 review as unmatched. The last
+exposure, 23:15, landed at 23:27:34. With recent maps rebuilt and
+processing time included the prompt was ready at 23:27:49. The eight
+search frames scored 5.1. The peak-removed stack including four
+earlier exposures gave z 3.6. The original search needed 6.
+
+A compact spot also appears in a stack of the next 22 frames through
+04:45, just two pixels from the trial orbit fitted to the initial
+search path. A [Kreutz candidate reported on C2](https://sungrazer.nrl.navy.mil/report/reportnu20261217025309)
+on December 17 has 11 points from November 20, 07:12–09:48.
+One shared template fits the CCOR-2 path and C2 measurements within
+2.4 and 3.6 pixels RMS respectively. The CCOR-2 path consists of
+predictions from one line, so its samples share one fitted velocity.
+On CCOR-1, which had no part in that fit, stacks over the initial 12
+frames and the following 21 both peak two pixels right and two down
+within a five-pixel search box. The second peak is weak. The match
+is plausible but remains unconfirmed.
+
+On C2 the data had a 4h 24m gap before 03:24. The object ranked
+second, second and first in the archived 08:00, 08:12 and 08:24
+windows. Only 17 to 19 exposures preceded them after the gap.
+The live search requires 21 for a fresh background and four-frame
+window. The first eligible window ended at 09:12, after the brightest
+part. The frames in the report reached disk at 17:03–17:15.
+
+### Checks against earlier reports
+
+A second sighting of a real object can look like a discovery. For
+example, a strong Nov 3 02:15 orbit track would have paged at 04:02.
+The earlier position match runs out after 12 hours and the original
+orbit family fits that track poorly. One expanded trial fits both the
+track and Yang's Nov 2 first post to 6.37 pixels, compared with more
+than 60 pixels for the other nearby comet. A quadratic fitted through
+the two search detections around noon and 02:15 also held up on 46
+intervening exposures, z 9.4 after dropping the peak, above 200 offsets.
+
+The watcher now points out a possible repeat in this situation. The
+hint uses one shared trial across the two arcs, up to three positions
+per arc. It cannot mark the object as known, silence the page or earn
+credit for a match in the score. A person still has to check the earlier
+report.
+
+For a loose sky match, the CCOR-2 score and dashboard require the
+other camera's last observation to fall within 12 hours of the track.
+Without this limit the Nov 3 example also matched an unrelated C2
+report with a last point at 19:00, nearly 17 hours later.
+The best shared trial missed its two C2
+positions by about 278 pixels RMS. The C2 sighting at 05:36–05:48
+fits to about 7 pixels and was posted as Known Comet Now Entering.
+It earns no discovery credit. Direct position and orbit matches
+continue to take precedence.
+
+A similar caveat applies to miss counts. The Dec 15 01:45 post appears
+to continue Barraclough's Dec 14 15:37 object. Their two arcs fit a
+shared trial to 3.56 pixels. A path through the endpoints stacked to
+z 6.5 on 31 intervening exposures. The score leaves this possible
+duplicate visible when there are no shared measurements or firm match.
+Another report posted on Dec 8 referred to Dec 1 exposures.
+
+### Were the frames for the remaining misses available in time?
+
+Yes for all 16 unmatched CCOR-2 posts filed within a day of the last
+reported exposure. By the original file timestamps, all their reported
+frames and all eight exposures ending at the last reported point were
+on disk before the post. The median margin from the last file in that
+window was 20m 11s. The shortest was 5m 29s. This excludes the Dec 8
+late post. Faster polling alone would leave these misses unexplained.
+
+In those 16 windows the two strongest spots look like later sightings
+of earlier objects. For each pair below, one trial orbit was fitted to
+the two reports. Only exposures strictly between their arcs went into
+the check for continued motion. Both stacks beat all 200 nearby paths
+after each dropped its brightest exposure.
+
+| Earlier CCOR-2 points | Later CCOR-2 points | Shared orbit RMS | Frames in between | Stack z |
+|---|---|---:|---:|---:|
+| Oct 26 Wage 21:45–22:45 | Oct 27 Banach 02:45–03:15 | 1.19 px | 15 | 11.0 |
+| Nov 7 Yang 09:45–11:15 | Nov 7 Kaszczyk 20:15–20:45 | 1.27 px | 35 | 10.3 |
+
+The October track was already associated with Wage's earlier CCOR-1
+report. On Nov 7 the watcher selected the earlier track for review at
+11:45 UTC. These are likely repeats. The score leaves both posts
+unmatched because the original detections did not overlap their arcs.
+
+With the reported positions supplied, the best eight-frame scores in
+the remaining 14 windows were all at most 5.14 using the velocity scan
+described below. Only three beat every local control. On Nov 26 at
+12:45 the best score was 4.92. On Nov 28 at 13:45 and Dec 11 at 10:30
+it reached 5.01 and 5.11. Other peaks had pushed the main search
+cutoffs in those two windows to 6.1 and 6.4.
+
+### Checking five later exposures on C2
+
+On Dec 12 the C2 search saw three peaks at 09:12, 09:24 and 09:36 UTC.
+They ranked 17th, second and eighth. The first scored 5.82 against a
+window cutoff of 5.98. The search kept only two of the three detections.
+The new [C2 visual check](../README.md#early-visual-review-on-lasco-c2)
+fits a line through all three and tests the next five exposures along
+that line. The original five usable frames gave z 4.4 after removing the
+brightest. The five new frames through 11:36 gave z 3.8 after separately
+removing their brightest. Each stack beat all 200 nearby paths.
+
+In a replay with the original arrival times the prompt was ready at
+12:32 UTC. Recomputing recent maps from 08:36 with processing time
+included put it at 12:33:23, about 2h 15m before the 14:48:01 Potential
+Comet post. Restarting the watcher after the prompt produced no repeat.
+The post had no group assigned. The object remains unconfirmed in
+this archive. The fixed field with SOHO click
+coordinates is in
+`data/replay/review-20261220/c2-1212-final/shortlist/20261212T0936_217_932.html`.
+
+Across 5,140 archived four-frame windows from Oct 24 through Dec 19,
+52 triples met the rank and link criteria. Eight passed the motion,
+lane and first stack checks. Two also passed on the five later exposures.
+Only those two required following up with arrival-time replays. On
+Nov 21 the main search was already following the object, later posted
+as Known Comet Now Entering. On Dec 12 the replay selected the one
+additional REVIEW. A separate Nov 6 control stayed quiet on a track
+already reported by Banach. This screen uses archived search peaks
+and helped set the thresholds. We need an independent sample to
+estimate the future alert rate.
+
+### What still hides in the noise
+
+For twelve December reports, `scripts/faint-probe.py` compared the live
+map with alternative filters and star handling. The table shows seven
+unmatched cases. Here the eight-frame window ends on the **last frame
+available before the post**, sometimes later than the reported points.
+The scan takes the best score within three pixels of the fitted line,
+allowing up to one pixel per frame of velocity adjustment on each axis
+in half-pixel steps. Each of 771 off-track cells gets the same velocity
+search. These scores differ from the peak-removed z used for review.
+The report supplied a location for this diagnostic only.
+
+| Last reported exposure UTC | Window end UTC | Best live-map stack | Best control | Fraction of controls at least as high |
+|---|---|---:|---:|---:|
+| Dec 3 10:30 | 10:30 | 2.8 | 4.2 | 25.6% |
+| Dec 6 19:00 | 19:00 | 2.5 | 4.3 | 53.8% |
+| Dec 7 06:15 | 06:30 | 3.0 | 4.8 | 28.0% |
+| Dec 11 10:30 | 10:45 | 4.5 | 5.3 | 0.8% |
+| Dec 15 12:15 | 13:00 | 1.5 | 4.2 | 89.4% |
+| Dec 15 18:15 | 18:30 | 3.9 | 4.3 | 0.6% |
+| Dec 15 23:30 | 23:30 | 3.5 | 4.4 | 5.7% |
+
+The Dec 11 and late Dec 15 Ruan positions are also close to the inner
+corona. The Dec 15 18:15 case is interesting, but even in its small box
+there are stronger unrelated peaks. These examples give little reason
+to lower the main threshold globally. The data do not establish how
+anyone else found a candidate, or which reports will be confirmed.
