@@ -60,13 +60,13 @@ def samples(runs, threshold, link, min_score):
 SUNWARD_MAX = 60.0
 
 
-def from_reports(quiet=False):
+def from_reports(quiet=False, reports=None):
     """[x, y, vx, vy, 0, time] for every point of the instrument's Kreutz
     reports with two or more points, in time order."""
     from datetime import date
     from .search import R_MIN, SPEED_MAX, SPEED_MIN
     sx, sy = INSTRUMENT.sun_xy
-    reps = all_reports()
+    reps = all_reports() if reports is None else reports
     gone = retracted(reps)
     out, n = [], 0
     for r, pts in report_tracks(sorted({date.fromisoformat(r["date"]) for r in reps if r.get("date")}), reps):

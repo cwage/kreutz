@@ -23,7 +23,7 @@ import numpy as np
 
 from . import DATA
 from .frames import INSTRUMENT
-from .evaluate import FRAME, load, other_kreutz, report_points, tracks
+from .evaluate import FRAME, load, other_kreutz, point_times, report_points, tracks
 from .lane import _flow_at, field_or_none, in_lane
 
 THRESHOLD = 6.0
@@ -61,10 +61,22 @@ def all_reports():
 
 
 def report_tracks(days, reps=None):
-    reps = reps if reps is not None else all_reports()
+    """Group by observed dates once, preserving day and report order.
+    report_points accepts measurements on the requested day or either
+    neighbor. A late post can describe exposures from years earlier."""
+    by_day: dict = {d: [] for d in days}
+    if not by_day:
+        return []
+    for r in reps if reps is not None else all_reports():
+        if r.get("telescope") != INSTRUMENT.telescope or not r.get("points"):
+            continue
+        observed = {t.date() for t in point_times(r)}
+        for d in {day + timedelta(days=i) for day in observed for i in (-1, 0, 1)}:
+            if d in by_day:
+                by_day[d].append(r)
     out = {}
-    for d in days:
-        for r, pts, posted in report_points(reps, d):
+    for d, nearby in by_day.items():
+        for r, pts, posted in report_points(nearby, d):
             if r["kind"] in ("Potential Comet", "Additional Observations",
                              "Possible Fragment/Companion", "Known Comet Now Entering") \
                     and len(pts) >= 2:

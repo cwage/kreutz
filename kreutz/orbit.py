@@ -33,7 +33,7 @@ L1_FRACTION = 0.01  # SWFO-L1 and SOHO sit about 1% of the way from Earth to the
 class Elements:
     """A parabolic orbit: perihelion time, perihelion distance (AU), and
     the angles (deg, ecliptic and equinox J2000)."""
-    T: datetime
+    T: datetime | None  # the search supplies time offsets directly for a template
     q: float = 0.0055
     i: float = 144.4
     node: float = 3.7     # longitude of the ascending node
@@ -55,6 +55,8 @@ def _orbit_to_icrs(e: Elements):
 
 def heliocentric(e: Elements, times):
     """Heliocentric ICRS positions (AU), (n, 3), at datetimes `times`."""
+    if e.T is None:
+        raise ValueError("an absolute perihelion time is required")
     dt = np.array([(t - e.T).total_seconds() / 86400 for t in times])
     W = 3 * np.sqrt(K2 / (2 * e.q ** 3)) * dt
     # Barker's equation s^3 + 3s = W, s = tan(nu/2)
@@ -83,8 +85,12 @@ def observer(times, where="earth"):
 def helioprojective(e: Elements, times, where="earth"):
     """(Tx, Ty) in degrees, west and north of Sun center as seen from the
     instrument, solar north up; arrays over `times`."""
+    return _project(e, times, observer(times, where))
+
+
+def _project(e, times, o):
+    """Project from observer positions already evaluated at these times."""
     c = heliocentric(e, times)
-    o = observer(times, where)
     u = -o / np.linalg.norm(o, axis=1, keepdims=True)          # observer -> Sun
     v = (c - o) / np.linalg.norm(c - o, axis=1, keepdims=True)  # observer -> comet
     n = SOLAR_POLE - (u @ SOLAR_POLE)[:, None] * u
@@ -125,15 +131,21 @@ def fit(times, tx, ty, start: Elements, where="earth", free=("T", "node", "peri"
     from scipy.optimize import least_squares
     from datetime import timedelta
     tx, ty = np.asarray(tx), np.asarray(ty)
+    epoch = start.T
+    if epoch is None:
+        raise ValueError("an absolute perihelion time is required")
+    # Only the comet moves between optimizer evaluations. Computing the
+    # ephemeris on each iteration delayed checks against prior reports.
+    obs = observer(times, where)
 
     def make(p):
-        kw = {}
+        kw: dict = {}
         for name, val in zip(free, p):
-            kw[name] = start.T + timedelta(hours=val) if name == "T" else val
+            kw[name] = epoch + timedelta(hours=val) if name == "T" else val
         return replace(start, **kw)
 
     def resid(p):
-        mx, my = helioprojective(make(p), times, where)
+        mx, my = _project(make(p), times, obs)
         return np.concatenate([mx - tx, my - ty]) * 3600
 
     p0 = [0.0 if name == "T" else getattr(start, name) for name in free]
