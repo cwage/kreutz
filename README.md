@@ -47,6 +47,11 @@ thousand trials against the full search's 760 million, and the predicted
 path curves and speeds up with the comet, so long windows don't smear.
 `kreutz.run --orbit` runs it over the archive; the watcher adds it to
 every window with `--orbit-threshold`.
+CCOR-2 stacks 171 templates, including the original 45. The additional
+trials vary the node, inclination and perihelion distance to cover the
+November and December 2026 tracks. The orbit stacks and the optional
+review check use the wider grid. The search sector and report matcher
+keep their own calibration.
 
 Coordinates throughout are Sungrazer report coordinates (x right, y down from
 the top of the displayed image, pixels per 15-minute frame) so results compare
@@ -420,6 +425,14 @@ alerted again. `kreutz.score` later compares each alert with the reports
 that appeared and prints the lead or lag in minutes. Submitting a report is
 always a person's job.
 
+To compare the old and new orbit grids on the reports' positions alone,
+run the coverage check. The RMS distance measures geometry. Brightness,
+data gaps and vetting still determine whether a track fires.
+
+```sh
+KREUTZ_INSTRUMENT=ccor2 docker compose run --rm -T -v "$PWD/scripts:/srv/scripts:ro" kreutz scripts.orbit-coverage --since 2026-10-01 --until 2026-12-20
+```
+
 ### A week at a time
 
 ```
@@ -456,6 +469,7 @@ docker compose run --rm -T -w /srv -e PYTHONPATH=/srv -v $PWD/scripts:/srv/scrip
 - `line-probe.py`: score alerts for CCOR-2's stray-light streak
 - `escape-check.py`: how fast reports and alerts cross the sky against the escape speed at their distance from the Sun, for `live.ESCAPE_MARGIN`
 - `confirm-star-check.py`: how close each past confirmation's motion came to the star drift, for the follow-up's star test (`live.unlikely`, `vet.STAR_MATCH`)
+- `orbit-coverage.py`: how closely the orbit search's templates fit each reported track's positions (or each rendered track's first eight measured ones, `--measured`), for the CCOR-2 family (`orbitsearch.search_family`)
 
 Containers are CPU-capped (`KREUTZ_CPUS`, default 1.5) with single-threaded
 numeric libraries, so several can run side by side at a predictable load. The

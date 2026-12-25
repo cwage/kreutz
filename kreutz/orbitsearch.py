@@ -20,7 +20,8 @@ search.Candidate, positions and velocities in report coordinates.
 """
 
 import warnings
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 
 import numpy as np
 from astropy.io import fits
@@ -28,7 +29,7 @@ from astropy.wcs import WCS
 from scipy.ndimage import maximum_filter
 
 from . import orbit
-from .frames import Sequence
+from .frames import CADENCE, Sequence, frame_time
 from .instrument import CURRENT as INSTRUMENT
 from .search import CLIP_SIGMA, Candidate, window_frames
 
@@ -50,13 +51,42 @@ SAME_RMS = 400.0
 
 
 def family():
-    """The orbit templates searched (T is set per trial)."""
+    """The original family, also used to define the full search's sector."""
     out = []
     for node in NODES:
         for dp in PERI_OFFSETS:
             out.append(orbit.Elements(T=None, node=float(node), peri=float(PERI_A + PERI_B * node + dp),
                                       i=INCLINATION))
     return out
+
+
+def search_family():
+    """Orbits to stack. Keep the wider CCOR-2 trials out of the sector
+    and report matcher, which have different costs for a false positive.
+
+    The October family misses two measured November tracks by over 90 px.
+    Varying the node alone doesn't cover them. Sample two more slices in
+    (inclination, perihelion distance), and extend the other edge of the
+    October family for December. These are templates for short arcs, not
+    determinations of the comets' orbital elements. See scripts/orbit-coverage.py.
+    """
+    out = family()
+    if INSTRUMENT.key == "ccor2":
+        for inc, q, nodes, offsets in (
+            (INCLINATION, 0.0055, range(19, 27), PERI_OFFSETS),
+            (141.7, 0.00625, range(-20, 19, 2), PERI_OFFSETS),
+            (139.5, 0.007, range(-20, 7, 2), (0, 2, 4)),
+        ):
+            for node in nodes:
+                for offset in offsets:
+                    out.append(orbit.Elements(T=None, node=node, peri=PERI_A + PERI_B * node + offset,
+                                              i=inc, q=q))
+    return out
+
+
+def trial_offsets(extra=0):
+    """Days from the last frame to each trial perihelion."""
+    return np.arange(TAU_MIN / T_STEP, TAU_MAX / T_STEP + 1 + extra) * (T_STEP / timedelta(days=1))
 
 
 _WCS = {}
@@ -98,59 +128,92 @@ def _sky(e, dt_days, obs):
     return np.degrees(np.arctan2(v @ w, v @ u)), np.degrees(np.arcsin(np.clip(v @ n, -1, 1)))
 
 
+@lru_cache(maxsize=20)
+def _pixels(wcs, shape, observer, templates, phase, extra):
+    """Flat pixel indices for one frame, -1 off detector. Successive
+    windows shift the perihelion grid by whole minutes. Project once for
+    all 16 windows that can share this frame (~3 MB per CCOR-2 frame).
+    Only geometry is cached, never significance or a detection decision."""
+    h, w = shape
+    dt = -trial_offsets(extra) - phase / timedelta(days=1)
+    obs = np.asarray(observer)
+    pixels = np.empty((len(templates), len(dt)), np.int32)
+    for row, e in zip(pixels, templates):
+        x, y = wcs.wcs_world2pix(*_sky(e, dt, obs), 0)
+        r, c = np.rint(y).astype(np.int32), np.rint(x).astype(np.int32)
+        ok = (r >= 0) & (r < h) & (c >= 0) & (c < w)
+        row[:] = np.where(ok, r * w + c, -1)
+    return pixels
+
+
+def _peaks(score, templates, threshold):
+    """Keep the original search intact. Adjacent rows across a change of
+    inclination or perihelion distance can also be far apart on the sky."""
+    core = len(NODES) * len(PERI_OFFSETS)
+    peaks = np.empty_like(score, dtype=bool)
+    start = 0
+    for end in range(1, len(templates) + 1):
+        if end < len(templates) and end != core:
+            a, b = templates[end - 1], templates[end]
+            if (a.i, a.q) == (b.i, b.q):
+                continue
+        part = score[start:end]
+        peaks[start:end] = (part >= threshold) & (part == maximum_filter(part, size=(3, 31), mode="nearest"))
+        start = end
+    return peaks
+
+
 def orbit_search(seq: Sequence, last: int, n: int, threshold: float):
     """Candidates for the window of n frames ending at `last`."""
-    idx, back = window_frames(seq, last, n)
+    idx, _ = window_frames(seq, last, n)
+    if len(idx) < 2:
+        raise ValueError("need two frames for an orbit velocity")
     if len(_WCS) > 4 * len(seq.paths):  # a live watcher's frames move on
         keep = set(seq.paths)
         for p in [p for p in _WCS if p not in keep]:
             del _WCS[p]
-    H, W = seq.shape
     t_last = seq.times[last]
     where = "l1" if INSTRUMENT.key == "ccor2" else "earth"
     # an incoming comet reaches perihelion after t_last: T = t_last + tau,
     # tau from TAU_MIN to TAU_MAX in steps of T_STEP (days)
-    taus = np.arange(TAU_MIN / T_STEP, TAU_MAX / T_STEP + 1) * (T_STEP / timedelta(days=1))
-    fams = family()
+    taus = trial_offsets()
+    fams = tuple(search_family())
     obs = orbit.observer([seq.times[i] for i in idx], where)
     score = np.zeros((len(fams), len(taus)), np.float32)
-    per = np.zeros((len(fams), len(taus), len(idx)), np.float32)
-    pos = {}
+    per = np.empty((len(idx), len(fams), len(taus)), np.float32)
     for k, (i, o) in enumerate(zip(idx, obs)):
-        s = np.clip(np.nan_to_num(seq.significance(i), nan=0.0), -CLIP_SIGMA, CLIP_SIGMA)
         w, _, _ = _wcs(seq.paths[i])
-        dt_frame = (seq.times[i] - t_last) / timedelta(days=1)  # <= 0
-        for m, e in enumerate(fams):
-            tx, ty = _sky(e, dt_frame - taus, o)
-            col, row = w.wcs_world2pix(tx, ty, 0)
-            ir, ic = np.round(row).astype(int), np.round(col).astype(int)
-            ok = (ir >= 0) & (ir < H) & (ic >= 0) & (ic < W)
-            v = np.zeros(len(taus), np.float32)
-            v[ok] = s[ir[ok], ic[ok]]
-            score[m] += v
-            per[m, :, k] = v
-            if i == last:
-                pos[m] = (col, row, ok)
-            elif k == len(idx) - 2:
-                pos.setdefault(("prev", m), (col, row, seq.times[i]))
+        start, phase = divmod(t_last - seq.times[i], T_STEP)
+        grid = _pixels(w, seq.shape, tuple(o), fams, phase, max(start, 15 * CADENCE // T_STEP))
+        pixels = grid[:, start:start + len(taus)]
+        v = per[k]
+        v[:] = seq.significance(i).ravel()[pixels]
+        v[pixels < 0] = 0
+        np.nan_to_num(v, copy=False, nan=0.0)
+        np.clip(v, -CLIP_SIGMA, CLIP_SIGMA, out=v)
+        score += v
+        if i == last:
+            score[pixels < 0] = -np.inf
     score /= np.sqrt(len(idx))
-    # only trials with the comet inside the frame at the last frame
-    for m in range(len(fams)):
-        score[m, ~pos[m][2]] = -np.inf
-    peaks = (score >= threshold) & (score == maximum_filter(score, size=(3, 31), mode="nearest"))
+    # The peaks need sub-pixel positions for velocity. Project just those
+    # trials again, at the actual time of each of the last two frames.
+    def point(k, m, j):
+        wcs, _, _ = _wcs(seq.paths[idx[k]])
+        days = (seq.times[idx[k]] - t_last) / timedelta(days=1) - taus[j:j+1]
+        col, row = wcs.wcs_world2pix(*_sky(fams[m], days, obs[k]), 0)
+        return seq.rc_to_report(row[0], col[0])
+
+    steps = (t_last - seq.times[idx[-2]]) / CADENCE
     cands = []
-    for m, j in zip(*np.nonzero(peaks)):
-        col, row, _ = pos[m]
-        pcol, prow, pt = pos[("prev", m)]
-        steps = max((t_last - pt) / (seq.times[last] - seq.times[idx[-2]]) if len(idx) > 1 else 1, 1)
-        x, y = seq.rc_to_report(row[j], col[j])
-        px, py = seq.rc_to_report(prow[j], pcol[j])
+    for m, j in zip(*np.nonzero(_peaks(score, fams, threshold))):
+        x, y = point(-1, m, j)
+        px, py = point(-2, m, j)
         cands.append(Candidate(frame=last, x=float(np.round(x)), y=float(np.round(y)),
                                vx=float(np.round((x - px) / steps * 2) / 2), vy=float(np.round((y - py) / steps * 2) / 2),
-                               score=float(score[m, j]), per_frame=[round(float(a), 1) for a in per[m, j]]))
+                               score=float(score[m, j]), per_frame=[round(float(a), 1) for a in per[:, m, j]]))
     # one candidate per object: the best within SEP_PX at the last frame
     cands.sort(key=lambda c: -c.score)
-    out = []
+    out: list[Candidate] = []
     for c in cands:
         if all(np.hypot(c.x - o.x, c.y - o.y) > SEP_PX for o in out):
             out.append(c)
@@ -164,19 +227,47 @@ def _where(inst=None):
 _LISTING = {}
 
 
-def _frame_near(inst, t):
-    """`inst`'s frame within half a cadence of t on disk, or None."""
+def _frame_near(inst, t, *, available=None):
+    """Nearest available frame on this camera within half a cadence of t.
+    A replay can restrict the cached listing to files already delivered."""
     best = None
     for d in sorted({(t - inst.cadence / 2).date(), (t + inst.cadence / 2).date()}):
         key = (inst.key, d)
-        if key not in _LISTING or d >= datetime.utcnow().date() - timedelta(days=1):  # today's still growing
+        if key not in _LISTING or d >= datetime.now(timezone.utc).date() - timedelta(days=1):  # today's still growing
             _LISTING[key] = [(datetime.strptime(inst.name_re.search(p.name).group(1), "%Y%m%dT%H%M%S"), p)
                              for p in (inst.frames_dir / f"{d:%Y/%m/%d}").glob(inst.glob())
                              if inst.name_re.search(p.name)]
         for ft, p in _LISTING[key]:
-            if abs(ft - t) <= inst.cadence / 2 and (best is None or abs(ft - t) < abs(best[0] - t)):
+            if (abs(ft - t) <= inst.cadence / 2 and (best is None or abs(ft - t) < abs(best[0] - t))
+                    and (available is None or available(p))):
                 best = (ft, p)
     return best[1] if best else None
+
+
+def trial_rms(pts, templates):
+    """Smallest 2-D RMS in pixels per template on the search's time
+    grid. One perihelion time must fit all positions. Uses only frame
+    headers, so this can also check an observer's reported positions."""
+    frames = []
+    for t, x, y in pts:
+        path = _frame_near(INSTRUMENT, t)
+        if path is None:
+            return []
+        wcs, h, _ = _wcs(path)
+        frames.append((frame_time(path), wcs, x, h - 1 - y))
+    if not frames:
+        return []
+    obs = orbit.observer([f[0] for f in frames], _where())
+    taus = trial_offsets()
+    days = [(t - frames[-1][0]) / timedelta(days=1) - taus for t, *_ in frames]
+    rms = []
+    for e in templates:
+        ss = np.zeros(len(taus))
+        for (_, wcs, x, y), dt, observer in zip(frames, days, obs):
+            col, row = wcs.wcs_world2pix(*_sky(e, dt, observer), 0)
+            ss += (col - x) ** 2 + (row - y) ** 2
+        rms.append(float(np.sqrt(np.nanmin(ss) / len(frames))))
+    return rms
 
 
 def sky_points(pts, inst=None):
