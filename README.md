@@ -645,6 +645,12 @@ docker compose run --rm -T -w /srv -e PYTHONPATH=/srv -v $PWD/scripts:/srv/scrip
 - `confirm-star-check.py`: how close each past confirmation's motion came to the star drift, for the follow-up's star test (`live.unlikely`, `vet.STAR_MATCH`)
 - `orbit-coverage.py`: how closely the orbit search's templates fit each reported track's positions (or each rendered track's first eight measured ones, `--measured`), for the CCOR-2 family (`orbitsearch.search_family`)
 - `season_frames.py`, `season_study.py`, `season_view.py`, `season_brief.py`: Kreutz comets through the year in real LASCO exposures, the approach swinging across the Sun with the season (`data/kreutz-seasons/`); see `scripts/seasons.md`
+- `field-visitors.py`: the planets, the Moon (CCOR-1) and bright ecliptic stars crossing each field on the days we have frames, from the ephemeris alone (`--track BODY` for one passage)
+- `moon-crossing.py`, `guest-pass.sh`, `moon-pass.sh`: close-up animations of a bright crossing, with each body ticked and named (`--mark`), a rolling background, or the Moon's disk exposed on its own
+- `jupiter-moons.py`: whether Jupiter's Galilean moons show along the planet's path in a render of it
+- `visitor-track.py`, `visitor-fit.py`: follow one bright point through LASCO frames from a seed position, then fit its motion near the camera (coasting past SOHO, or pushed)
+- `ccor2-hot-pixels.py`: CCOR-2 detector pixels that stand above their neighbours frame after frame, whatever the sky does
+- `cme-scan.py`: when the corona was busiest, day by day over the frames on disk (running-difference brightening merged into events)
 
 Containers are CPU-capped (`KREUTZ_CPUS`, default 1.5) with single-threaded
 numeric libraries, so several can run side by side at a predictable load. The
