@@ -61,6 +61,12 @@ def known_of(hist):
     return (sure or found or [None])[-1]
 
 
+def ruled_out(hist):
+    """Did a person's last verdict on the alert (kreutz.verdict) take it off?"""
+    said = [r for r in hist if r.get("by") == "person"]
+    return bool(said) and said[-1]["kind"] == "rejected"
+
+
 def is_comet(hist):
     """Was this alert a comet: matched to a report by where it is, or
     confirmed by the follow-up and not rejected afterwards. A person's
@@ -68,8 +74,7 @@ def is_comet(hist):
     not-comet takes it off however it got on, and restore leaves it to the
     watcher's own records again. Nothing rejected a confirmation once it was
     made, so a star confirmed on CCOR-1 on 2026-12-24 sat among the comets."""
-    said = [r for r in hist if r.get("by") == "person"]
-    if said and said[-1]["kind"] == "rejected":
+    if ruled_out(hist):
         return False
     hist = [r for r in hist if r.get("by") != "person"]
     kinds = [r["kind"] for r in hist]
@@ -145,11 +150,17 @@ def build(now):
         except ValueError:
             continue
     firsts, reports = first_finds(log), cached_reports()
+    alerts = by_alert(log)
     out = [record(name, hist, alert_files(name), pictures(name), (LIVE / "alerts" / f"{name}.gif").exists(),
                   firsts, reports)
-           for name, hist in by_alert(log).items() if is_comet(hist)]
+           for name, hist in alerts.items() if is_comet(hist)]
     out.sort(key=lambda c: c["first"], reverse=True)
-    return {"instrument": INSTRUMENT.label, "updated_utc": now.isoformat(timespec="seconds"), "comets": out}
+    # The page also takes a comet decided since this was written from the
+    # watcher's status.json, whose recent records may not hold the verdict
+    # yet: after not-comet the star of 2026-12-24 came back from there.
+    ruled = sorted(name for name, hist in alerts.items() if ruled_out(hist))
+    return {"instrument": INSTRUMENT.label, "updated_utc": now.isoformat(timespec="seconds"), "comets": out,
+            "not_comets": ruled}
 
 
 def write(now=None):

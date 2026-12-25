@@ -60,3 +60,23 @@ def test_not_comet_needs_a_reason_and_a_known_alert(live):
     with pytest.raises(SystemExit, match="no alert 20261225T0000_1_2"):
         verdict.main(["20261225T0000_1_2", "not-comet", "why"])
     assert len((live / "log.jsonl").read_text().splitlines()) == 3  # nothing written
+
+
+def test_the_archive_lists_what_a_person_ruled_out_for_the_page(tmp_path, monkeypatch):
+    from datetime import datetime
+    from kreutz import live
+    star = [rec("alert"), rec("confirmed"), rec("rejected", by="person", note="a star")]
+    comet = [dict(r, alert="/data/live/alerts/20261208T0100_900_900.json") for r in (rec("alert"), rec("confirmed"))]
+    back = [dict(r, alert="/data/live/alerts/20261209T0100_800_800.json")
+            for r in (rec("alert"), rec("confirmed"), rec("rejected", by="person", note="x"), rec("restored", by="person"))]
+    (tmp_path / "log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in star + comet + back))
+    monkeypatch.setattr(comets, "LIVE", tmp_path)
+    monkeypatch.setattr(comets, "cached_reports", lambda: {})
+    monkeypatch.setattr(comets, "record", lambda name, hist, *a: {"name": name, "first": hist[0]["first"]})
+    monkeypatch.setattr(live, "alert_files", lambda name: {})
+    monkeypatch.setattr(live, "pictures", lambda name: None)
+    monkeypatch.setattr(live, "first_finds", lambda log: {})
+    d = comets.build(datetime(2026, 12, 25, 20, 0))
+    assert sorted(c["name"] for c in d["comets"]) == ["20261208T0100_900_900", "20261209T0100_800_800"]
+    # the page takes a recent confirmation from status.json unless it's listed here
+    assert d["not_comets"] == ["20261224T2330_236_167"]
